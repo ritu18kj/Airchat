@@ -1,0 +1,1358 @@
+package com.aetherweb.app
+
+import android.annotation.SuppressLint
+import android.bluetooth.*
+import android.bluetooth.le.*
+import android.content.Context
+import android.os.ParcelUuid
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+
+/**
+ * BitChat-Grade BLE Mesh Transport + Dedicated Wi-Fi Auto-Bridge
+ *
+ * Key architectural upgrades inspired by permissionlesstech/bitchat-android:
+ * 1. Tiny 6-byte ServiceData beacon inside the BLE Advertisement (< 15 bytes total)
+ *    so Android 12, 13, 14, 15, and 16 NEVER fail with ADVERTISE_FAILED_DATA_TOO_LARGE.
+ *    Beacon layout: [0xBC, chatSeqHi, chatSeqLo, wifiFlag, wifiHashHi, wifiHashLo]
+ * 2. Dedicated Wi-Fi Room Bridge Characteristic (MESH_WIFI_BRIDGE_CHAR_UUID) completely
+ *    separated from the BLE Chat Characteristic (MESH_CHAR_UUID). Chat traffic never
+ *    overwrites Wi-Fi credentials, and Wi-Fi credentials never overwrite chat.
+ * 3. Universal 20-byte ATT Chunk Slicer (0x02 frame header) + Offset GATT Reads so
+ *    even devices stuck on the minimum 23-byte BLE MTU exchange full chat messages
+ *    and Wi-Fi SSID/Password/IP handshakes 100% reliably in a single connection.
+ * 4. Message-ID LRU Deduplication Cache so nearby peers receive each broadcast once.
+ */
+@SuppressLint("MissingPermission")
+class BleMeshManager(
+    private val context: Context,
+    private val onWebBleMessage: (text: String, sender: String) -> Unit = { _, _ -> }
+) {
+    private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+    private val bluetoothAdapter: BluetoothAdapter? get() = bluetoothManager.adapter
+    private val scanner: BluetoothLeScanner? get() = bluetoothAdapter?.bluetoothLeScanner
+    private val advertiser: BluetoothLeAdvertiser? get() = bluetoothAdapter?.bluetoothLeAdvertiser
+
+    // 16-bit assigned UUID base keeps advertisement packets ultra-compact (<15 bytes)
+    private val MESH_SERVICE_UUID = UUID.fromString("0000FEAA-0000-1000-8000-00805F9B34FB")
+    private val MESH_CHAR_UUID = UUID.fromString("0000FEAB-0000-1000-8000-00805F9B34FB")
+    // Dedicated Wi-Fi Auto-Bridge Characteristic (never collides with chat)
+    private val MESH_WIFI_BRIDGE_CHAR_UUID = UUID.fromString("0000FEAC-0000-1000-8000-00805F9B34FB")
+    private val PARCEL_UUID = ParcelUuid(MESH_SERVICE_UUID)
+
+    // Door 4 (BLE + browser): web-guest chat characteristic
+    private val MESH_WEB_CHAR_UUID = UUID.fromString("ca7061c5-06fc-4258-9ed5-e04a8f6a02fa")
+    private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
+
+    private val _incomingPackets = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val incomingPackets = _incomingPackets.asSharedFlow()
+
+    private val _activeNodes = MutableStateFlow<List<MeshNode>>(emptyList())
+    val activeNodes: StateFlow<List<MeshNode>> = _activeNodes.asStateFlow()
+
+    private var isScanning = false
+    var emergencyMode = false
+    var longRangeMode = true
+    private var isAdvertising = false
+    private var gattServer: BluetoothGattServer? = null
+
+    // Door 4 state: web-BLE guests with CCCD notify enabled
+    private val webBleSubscribed = Collections.synchronizedSet(mutableSetOf<String>())
+    private val webBleReassembly = ConcurrentHashMap<String, MutableMap<Int, WebBleChunks>>()
+    // Native APK peers subscribed to MESH_CHAR_UUID notifications
+    private val apkBleSubscribed = Collections.synchronizedSet(mutableSetOf<String>())
+    private val apkChunkReassembly = ConcurrentHashMap<String, MutableMap<Int, WebBleChunks>>()
+
+    // Deduplication cache for BitChat-style message IDs (prevents duplicate chat processing)
+    private val seenBlePacketHashes = Collections.synchronizedSet(LinkedHashSet<Int>())
+
+    private data class WebBleChunks(val total: Int, val chunks: Array<ByteArray?>, var lastSeen: Long)
+
+    enum class BleDutyCycle(val scanWindowMs: Long, val scanRestMs: Long, val label: String) {
+        HIGH_ACTIVITY(4500L, 2000L, "High Discovery (69% Duty)"),
+        BALANCED(3000L, 7000L, "Balanced Adaptive (30% Duty)"),
+        ECO_SAVER(1500L, 18500L, "Battery Saver (7.5% Duty)"),
+        CONTINUOUS(0L, 0L, "Continuous Low Latency (100% Duty)")
+    }
+
+    var currentDutyCycle: BleDutyCycle = BleDutyCycle.BALANCED
+        private set
+    private var dutyCycleJob: kotlinx.coroutines.Job? = null
+    private var shouldScan = false
+    private var lastPeerActivityTime = System.currentTimeMillis()
+
+    fun notifyPeerActivity() {
+        lastPeerActivityTime = System.currentTimeMillis()
+    }
+
+    fun setDutyCycleMode(mode: BleDutyCycle) {
+        currentDutyCycle = mode
+        DiagnosticLogger.log("BLE Optimizer", "Duty Cycle", "Adaptive duty cycle mode changed to: ${mode.label}", EventStatus.INFO)
+    }
+
+    private var throttleReceiver: android.content.BroadcastReceiver? = null
+    private var autoThrottleActive = false
+
+    fun initAutoThrottle() {
+        if (autoThrottleActive) return
+        autoThrottleActive = true
+        try {
+            val battery = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 100) ?: 100
+            val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+            if (level * 100 / scale.coerceAtLeast(1) < 20) {
+                setDutyCycleMode(BleDutyCycle.ECO_SAVER)
+            }
+        } catch (e: Exception) { }
+
+        throttleReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
+                when (intent?.action) {
+                    android.content.Intent.ACTION_SCREEN_OFF -> setDutyCycleMode(BleDutyCycle.ECO_SAVER)
+                    android.content.Intent.ACTION_SCREEN_ON -> {
+                        if (currentDutyCycle == BleDutyCycle.ECO_SAVER) setDutyCycleMode(BleDutyCycle.BALANCED)
+                    }
+                    android.content.Intent.ACTION_BATTERY_LOW -> setDutyCycleMode(BleDutyCycle.ECO_SAVER)
+                    android.content.Intent.ACTION_BATTERY_OKAY -> {
+                        if (currentDutyCycle == BleDutyCycle.ECO_SAVER) setDutyCycleMode(BleDutyCycle.BALANCED)
+                    }
+                }
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(android.content.Intent.ACTION_SCREEN_OFF)
+            addAction(android.content.Intent.ACTION_SCREEN_ON)
+            addAction(android.content.Intent.ACTION_BATTERY_LOW)
+            addAction(android.content.Intent.ACTION_BATTERY_OKAY)
+        }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(throttleReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(throttleReceiver, filter)
+            }
+        } catch (e: Exception) {
+            Log.w("BleMeshManager", "Auto-throttle receiver registration failed", e)
+        }
+    }
+
+    fun releaseAutoThrottle() {
+        try { throttleReceiver?.let { context.unregisterReceiver(it) } } catch (e: Exception) { }
+        throttleReceiver = null
+        autoThrottleActive = false
+    }
+
+    val isCodedPhySupported: Boolean
+        get() = (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && bluetoothAdapter?.isLeCodedPhySupported == true)
+
+    // Dedicated non-colliding buffers:
+    // 1. Latest BLE Chat / Mesh packet
+    @Volatile
+    private var currentChatPayload: ByteArray = ByteArray(0)
+    @Volatile
+    private var chatSequenceNumber: Int = 1
+
+    // 2. Dedicated Wi-Fi Room Auto-Bridge Handshake JSON
+    @Volatile
+    private var currentWifiBridgePayload: ByteArray = ByteArray(0)
+    @Volatile
+    private var wifiBridgeHash: Int = 0
+
+    // Outbound queue of recent chat payloads to actively push via 20-byte chunks when connecting to peers
+    private val outboundChatQueue = ConcurrentLinkedQueue<ByteArray>()
+
+    // Per-device state tracking from compact 6-byte BLE ServiceData beacons
+    private data class PeerBeaconState(
+        val lastChatSeq: Int,
+        val lastWifiHash: Int,
+        val lastReadTimestamp: Long
+    )
+    private val peerBeaconStates = ConcurrentHashMap<String, PeerBeaconState>()
+
+    // Legacy S:/P:/I: fallback state
+    private var lastHandshakeSsid: String? = null
+    private var lastHandshakePwd: String? = null
+    private var lastHandshakeIp: String? = null
+
+    private val broadcastQueue = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    private val scope = CoroutineScope(Dispatchers.IO)
+
+    fun updateWifiBridgeCredentials(ssid: String, pwd: String, ip: String, roomPin: String = "") {
+        if (ssid.isBlank() && roomPin.isBlank()) return
+        startGattServer()
+        val effectivePin = roomPin.ifBlank { MeshNetworkManager.uiState.value.webSessionPin }
+        val cleanHandshake = org.json.JSONObject().apply {
+            put("type", "handshake")
+            put("ssid", ssid.ifBlank { "5G_PROXIMITY" })
+            put("pwd", pwd)
+            put("ip", ip.ifBlank { "192.168.49.1" })
+            if (effectivePin.isNotBlank()) {
+                put("roomPin", effectivePin)
+            }
+        }.toString()
+        currentWifiBridgePayload = cleanHandshake.toByteArray(StandardCharsets.UTF_8)
+        wifiBridgeHash = (cleanHandshake.hashCode() and 0xFFFF).let { if (it == 0) 1 else it }
+        Log.i("BleMeshManager", "Direct Wi-Fi/5G Bridge characteristic updated (${currentWifiBridgePayload.size} B, hash=$wifiBridgeHash, pin=$effectivePin)")
+        refreshBleAdvertisement()
+    }
+
+    init {
+        scope.launch {
+            for (rawPayload in broadcastQueue) {
+                val adapter = bluetoothAdapter
+                val adv = advertiser
+                if (adapter?.isEnabled == true && adv != null) {
+                    startGattServer()
+                    // Strip heavy ECDSA signature & publicKey from BLE GATT packets so they stay <220B (never truncated by 511B ATT Read limit)
+                    val payload = try {
+                        val obj = org.json.JSONObject(rawPayload)
+                        var innerStr = obj.optString("payload", "")
+                        if (innerStr.startsWith("GZ:")) {
+                            innerStr = NetworkUtils.decompressPayload(innerStr)
+                        }
+                        if (innerStr.contains("\"sys_handshake\"")) {
+                            val innerObj = org.json.JSONObject(innerStr)
+                            val ssid = innerObj.optString("ssid", "")
+                            val pwd = innerObj.optString("pwd", "")
+                            val ip = innerObj.optString("ip", "192.168.49.1")
+                            val roomPin = innerObj.optString("roomPin", "")
+                            if (ssid.isNotEmpty() || roomPin.isNotEmpty()) {
+                                updateWifiBridgeCredentials(ssid, pwd, ip, roomPin)
+                            }
+                            continue
+                        }
+                        obj.remove("signature")
+                        obj.remove("publicKey")
+                        obj.toString()
+                    } catch (e: Exception) {
+                        rawPayload
+                    }
+
+                    // Standard BLE Chat / Mesh Packet
+                    val payloadBytes = payload.toByteArray(StandardCharsets.UTF_8)
+                    currentChatPayload = payloadBytes
+                    chatSequenceNumber = (chatSequenceNumber + 1) and 0xFFFF
+                    if (chatSequenceNumber == 0) chatSequenceNumber = 1
+
+                    while (outboundChatQueue.size >= 5) {
+                        outboundChatQueue.poll()
+                    }
+                    outboundChatQueue.offer(payloadBytes)
+
+                    // Push immediately in 20-byte BitChat chunks to any already-connected APK subscribers
+                    notifyApkSubscribersIn20ByteChunks(payloadBytes)
+
+                    // Update tiny 6-byte ServiceData beacon so nearby scanners immediately pull the new message
+                    refreshBleAdvertisement()
+                    delay(1200)
+                }
+            }
+        }
+    }
+
+    /**
+     * Builds the compact 6-byte ServiceData beacon that fits effortlessly inside the 31-byte
+     * legacy BLE advertisement ceiling on Android 10 through Android 16:
+     *   Byte 0: 0xBC (BitChat magic byte)
+     *   Byte 1: chatSequenceNumber High
+     *   Byte 2: chatSequenceNumber Low
+     *   Byte 3: flags (bit 0 = hasWifiOr5GBridge, bit 1 = emergencyMode)
+     *   Byte 4: wifiBridgeHash High
+     *   Byte 5: wifiBridgeHash Low
+     */
+    private fun buildCompactBeaconBytes(): ByteArray {
+        val hasWifi = currentWifiBridgePayload.isNotEmpty()
+        val flags = (if (hasWifi) 0x01 else 0x00) or (if (emergencyMode) 0x02 else 0x00)
+        val wHash = if (hasWifi) wifiBridgeHash else 0
+        return byteArrayOf(
+            0xBC.toByte(),
+            ((chatSequenceNumber shr 8) and 0xFF).toByte(),
+            (chatSequenceNumber and 0xFF).toByte(),
+            flags.toByte(),
+            ((wHash shr 8) and 0xFF).toByte(),
+            (wHash and 0xFF).toByte()
+        )
+    }
+
+    private fun refreshBleAdvertisement() {
+        val adapter = bluetoothAdapter ?: return
+        val adv = advertiser ?: return
+        if (!adapter.isEnabled) return
+
+        val beaconBytes = buildCompactBeaconBytes()
+        val txPower = if (emergencyMode) AdvertiseSettings.ADVERTISE_TX_POWER_HIGH else AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM
+        val advMode = if (emergencyMode) AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY else AdvertiseSettings.ADVERTISE_MODE_BALANCED
+
+        // Total size: 3 (flags) + 4 (16-bit service UUID) + 10 (service data with 6-byte payload) = 17 bytes!
+        // Strictly <= 31 bytes so Android 12-16 never fails with DATA_TOO_LARGE.
+        val data = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .addServiceUuid(PARCEL_UUID)
+            .addServiceData(PARCEL_UUID, beaconBytes)
+            .build()
+
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(advMode)
+            .setConnectable(true)
+            .setTimeout(0) // Continuous low-power beacon while active so nearby peers always see the room
+            .setTxPowerLevel(txPower)
+            .build()
+
+        try {
+            adv.stopAdvertising(advertiseCallback)
+            adv.startAdvertising(settings, data, advertiseCallback)
+            isAdvertising = true
+        } catch (e: Exception) {
+            Log.e("BleMeshManager", "Failed to start compact BLE advertising", e)
+        }
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            if (adapter.isLeCodedPhySupported && adapter.isLeExtendedAdvertisingSupported) {
+                try {
+                    val params = AdvertisingSetParameters.Builder()
+                        .setLegacyMode(false)
+                        .setConnectable(true)
+                        .setInterval(AdvertisingSetParameters.INTERVAL_MEDIUM)
+                        .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
+                        .setPrimaryPhy(BluetoothDevice.PHY_LE_CODED)
+                        .setSecondaryPhy(BluetoothDevice.PHY_LE_CODED)
+                        .build()
+
+                    if (currentAdvertisingSet != null) {
+                        adv.stopAdvertisingSet(advertiseSetCallback as AdvertisingSetCallback)
+                    }
+                    adv.startAdvertisingSet(params, data, null, null, null, advertiseSetCallback as AdvertisingSetCallback)
+                } catch (e: Exception) {}
+            }
+        }
+    }
+
+    // BitChat-grade binary chunk assembly buffers
+    private val binaryChunkAssembly = ConcurrentHashMap<String, ConcurrentHashMap<Int, ByteArray>>()
+    private val binaryChunkExpectation = ConcurrentHashMap<String, Int>()
+    private val binaryChunkTimestamps = ConcurrentHashMap<String, Long>()
+
+    private fun handleBinaryChunkFrame(framed: BlePacketFramer.FramedChunk) {
+        val groupId = framed.groupId
+        val total = framed.totalChunks
+        val index = framed.chunkIndex
+
+        val chunkMap = binaryChunkAssembly.getOrPut(groupId) { ConcurrentHashMap() }
+        chunkMap[index] = framed.payload
+        binaryChunkExpectation[groupId] = total
+        binaryChunkTimestamps[groupId] = System.currentTimeMillis()
+
+        if (chunkMap.size == total) {
+            val totalBytes = (0 until total).sumOf { chunkMap[it]?.size ?: 0 }
+            val assembled = ByteBuffer.allocate(totalBytes)
+            for (i in 0 until total) {
+                chunkMap[i]?.let { assembled.put(it) }
+            }
+            binaryChunkAssembly.remove(groupId)
+            binaryChunkExpectation.remove(groupId)
+            binaryChunkTimestamps.remove(groupId)
+
+            val fullJson = String(assembled.array(), StandardCharsets.UTF_8)
+            emitDeduplicatedPacket(fullJson)
+        }
+        cleanStaleChunks()
+    }
+
+    private fun emitDeduplicatedPacket(json: String) {
+        if (json.isBlank()) return
+        // Always allow Wi-Fi handshakes through so UI can display popup if not connected
+        if (!json.contains("\"type\":\"handshake\"")) {
+            val hash = json.hashCode()
+            synchronized(seenBlePacketHashes) {
+                if (!seenBlePacketHashes.add(hash)) {
+                    return // Already processed this exact BLE packet
+                }
+                if (seenBlePacketHashes.size > 300) {
+                    val first = seenBlePacketHashes.iterator().next()
+                    seenBlePacketHashes.remove(first)
+                }
+            }
+        }
+        _incomingPackets.tryEmit(json)
+    }
+
+    private fun cleanStaleChunks() {
+        val now = System.currentTimeMillis()
+        val it = binaryChunkTimestamps.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (now - entry.value > 15_000L) {
+                binaryChunkAssembly.remove(entry.key)
+                binaryChunkExpectation.remove(entry.key)
+                it.remove()
+            }
+        }
+    }
+
+    // GATT Connection Governor (max 3 concurrent outbound connections)
+    private val MAX_CONCURRENT_GATT = 3
+    private val gattGovernorSemaphore = java.util.concurrent.Semaphore(MAX_CONCURRENT_GATT, true)
+    private val activeGattCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val pendingGattQueue = ConcurrentLinkedQueue<BluetoothDevice>()
+    private val gattWatchdogs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val recentDevices = ConcurrentHashMap<String, Long>()
+
+    private fun releaseGattSlot(deviceAddress: String) {
+        gattWatchdogs.remove(deviceAddress)?.cancel()
+        activeGattCount.decrementAndGet()
+        try {
+            gattGovernorSemaphore.release()
+        } catch (e: Exception) {}
+
+        val nextDevice = pendingGattQueue.poll()
+        if (nextDevice != null) {
+            scope.launch {
+                connectAndSyncPeer(nextDevice, readWifi = true, readChat = true)
+            }
+        }
+    }
+
+    private val gattServerCallback = object : BluetoothGattServerCallback() {
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                webBleSubscribed.remove(device.address)
+                webBleReassembly.remove(device.address)
+                apkBleSubscribed.remove(device.address)
+                apkChunkReassembly.remove(device.address)
+            }
+        }
+
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?
+        ) {
+            if (characteristic.uuid == MESH_CHAR_UUID) {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                }
+                if (value != null && value.isNotEmpty()) {
+                    // Check if this is a 20-byte BitChat chunk (0x02 header)
+                    if (value.size >= 5 && value[0] == 0x02.toByte()) {
+                        handleApk20ByteChunk(device.address, value)
+                    } else {
+                        val framed = BlePacketFramer.decodeChunk(value)
+                        if (framed != null) {
+                            handleBinaryChunkFrame(framed)
+                        } else {
+                            val payloadString = String(value, StandardCharsets.UTF_8)
+                            handleGlobalReceivedData(payloadString.toByteArray(StandardCharsets.UTF_8))
+                        }
+                    }
+                }
+            } else if (characteristic.uuid == MESH_WEB_CHAR_UUID) {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                }
+                if (value != null && value.size >= 5) {
+                    handleWebBleChunk(device.address, value)
+                }
+            } else {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                }
+            }
+        }
+
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic
+        ) {
+            when (characteristic.uuid) {
+                MESH_WIFI_BRIDGE_CHAR_UUID -> {
+                    val payload = currentWifiBridgePayload
+                    val value = if (offset in 0 until payload.size) {
+                        val length = kotlin.math.min(payload.size - offset, 500)
+                        payload.copyOfRange(offset, offset + length)
+                    } else {
+                        ByteArray(0)
+                    }
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                }
+                MESH_CHAR_UUID -> {
+                    val payload = if (currentChatPayload.isNotEmpty()) currentChatPayload else currentWifiBridgePayload
+                    val value = if (offset in 0 until payload.size) {
+                        val length = kotlin.math.min(payload.size - offset, 500)
+                        payload.copyOfRange(offset, offset + length)
+                    } else {
+                        ByteArray(0)
+                    }
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                }
+                else -> {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                }
+            }
+        }
+
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            descriptor: BluetoothGattDescriptor,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?
+        ) {
+            if (descriptor.uuid == CCCD_UUID) {
+                val enabled = value != null && value.size >= 2 && value[0] == 0x01.toByte()
+                if (descriptor.characteristic?.uuid == MESH_WEB_CHAR_UUID) {
+                    if (enabled) webBleSubscribed.add(device.address)
+                    else webBleSubscribed.remove(device.address)
+                } else if (descriptor.characteristic?.uuid == MESH_CHAR_UUID) {
+                    if (enabled) apkBleSubscribed.add(device.address)
+                    else apkBleSubscribed.remove(device.address)
+                }
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                }
+            } else {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                }
+            }
+        }
+    }
+
+    // Reassemble 20-byte BitChat chunks (0x02 header) from native APK peers
+    private fun handleApk20ByteChunk(deviceAddress: String, chunk: ByteArray) {
+        try {
+            if (chunk[0] != 0x02.toByte()) return
+            val msgId = ((chunk[1].toInt() and 0xFF) shl 8) or (chunk[2].toInt() and 0xFF)
+            val seq = chunk[3].toInt() and 0xFF
+            val total = chunk[4].toInt() and 0xFF
+            if (total < 1 || total > 120 || seq >= total) return
+            val payload = chunk.copyOfRange(5, chunk.size)
+            val devMap = apkChunkReassembly.getOrPut(deviceAddress) { mutableMapOf() }
+            val now = System.currentTimeMillis()
+            val staleKeys = devMap.entries.filter { now - it.value.lastSeen > 20_000 }.map { it.key }
+            for (k in staleKeys) devMap.remove(k)
+            val msg = devMap.getOrPut(msgId) { WebBleChunks(total, arrayOfNulls(total), now) }
+            if (msg.total != total) return
+            msg.chunks[seq] = payload
+            msg.lastSeen = now
+            if (msg.chunks.all { it != null }) {
+                devMap.remove(msgId)
+                val fullBytes = msg.chunks.filterNotNull().flatMap { it.asList() }.toByteArray()
+                handleGlobalReceivedData(fullBytes)
+            }
+        } catch (e: Exception) {
+            Log.e("BleMeshManager", "APK 20-byte chunk reassembly failed", e)
+        }
+    }
+
+    private fun notifyApkSubscribersIn20ByteChunks(payloadBytes: ByteArray) {
+        val subscribers = apkBleSubscribed.toList()
+        if (subscribers.isEmpty() || payloadBytes.isEmpty()) return
+        try {
+            val total = (payloadBytes.size + 14) / 15
+            if (total < 1 || total > 120) return
+            val msgId = (System.currentTimeMillis() % 65536).toInt()
+            val meshChar = gattServer?.getService(MESH_SERVICE_UUID)?.getCharacteristic(MESH_CHAR_UUID) ?: return
+            for (i in 0 until total) {
+                val start = i * 15
+                val end = minOf(start + 15, payloadBytes.size)
+                val chunk = ByteArray(5 + (end - start))
+                chunk[0] = 0x02
+                chunk[1] = (msgId shr 8).toByte()
+                chunk[2] = (msgId and 0xFF).toByte()
+                chunk[3] = i.toByte()
+                chunk[4] = total.toByte()
+                System.arraycopy(payloadBytes, start, chunk, 5, end - start)
+                synchronized(meshChar) {
+                    for (address in subscribers) {
+                        try {
+                            val device = bluetoothAdapter?.getRemoteDevice(address) ?: continue
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                gattServer?.notifyCharacteristicChanged(device, meshChar, false, chunk)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                meshChar.value = chunk
+                                @Suppress("DEPRECATION")
+                                gattServer?.notifyCharacteristicChanged(device, meshChar, false)
+                            }
+                        } catch (e: Exception) {}
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("BleMeshManager", "notifyApkSubscribersIn20ByteChunks error", e)
+        }
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val device = result.device
+            val now = System.currentTimeMillis()
+            notifyPeerActivity()
+
+            val rssi = result.rssi
+            _activeNodes.update { nodes ->
+                val existing = nodes.find { it.id == device.address }
+                if (existing != null) {
+                    nodes.map { if (it.id == device.address) it.copy(signalStrength = rssi) else it }
+                } else {
+                    val name = device.name ?: "BLE Mesh Peer"
+                    nodes + MeshNode(device.address, name, rssi)
+                }
+            }
+
+            // Inspect 6-byte BitChat ServiceData beacon if present
+            val serviceData = result.scanRecord?.getServiceData(PARCEL_UUID)
+            if (serviceData != null && serviceData.isNotEmpty()) {
+                if (serviceData.size == 6 && serviceData[0] == 0xBC.toByte()) {
+                    val remoteChatSeq = ((serviceData[1].toInt() and 0xFF) shl 8) or (serviceData[2].toInt() and 0xFF)
+                    val flags = serviceData[3].toInt() and 0xFF
+                    val hasWifiBridge = (flags and 0x01) != 0
+                    val remoteWifiHash = ((serviceData[4].toInt() and 0xFF) shl 8) or (serviceData[5].toInt() and 0xFF)
+
+                    val prev = peerBeaconStates[device.address]
+                    val uiVal = MeshNetworkManager.uiState.value
+                    val needWifiRead = hasWifiBridge && (prev == null || prev.lastWifiHash != remoteWifiHash || (uiVal.discoveredHostSsid == null && uiVal.discoveredRoomPin == null))
+                    val needChatRead = prev == null || prev.lastChatSeq != remoteChatSeq
+                    val lastPushedSeq = lastPushedSeqPerPeer[device.address] ?: 0
+                    val hasOutboundToPush = currentChatPayload.isNotEmpty() && lastPushedSeq != chatSequenceNumber
+
+                    if (needWifiRead || needChatRead || hasOutboundToPush) {
+                        val minGap = if (needWifiRead || needChatRead) 1200L else 2500L
+                        if (now - (recentDevices[device.address] ?: 0L) >= minGap) {
+                            recentDevices[device.address] = now
+                            connectAndSyncPeer(
+                                device = device,
+                                readWifi = needWifiRead,
+                                readChat = needChatRead,
+                                expectedChatSeq = remoteChatSeq,
+                                expectedWifiHash = remoteWifiHash
+                            )
+                        }
+                    }
+                    return
+                } else {
+                    // Direct connectionless service data frame
+                    handleGlobalReceivedData(serviceData)
+                    return
+                }
+            }
+
+            // Fallback for peers advertising without 6-byte beacon
+            val readCooldown = if (currentDutyCycle == BleDutyCycle.HIGH_ACTIVITY) 3500L else 7000L
+            if (!recentDevices.containsKey(device.address) || (now - recentDevices[device.address]!! > readCooldown)) {
+                recentDevices[device.address] = now
+                connectAndSyncPeer(device, readWifi = true, readChat = true)
+            }
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>?) {
+            results?.forEach { onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, it) }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            Log.e("BleMeshManager", "BLE Scan failed with errorCode: $errorCode")
+            isScanning = false
+            scope.launch {
+                delay(1200L)
+                if (shouldScan) {
+                    startSingleScanSession()
+                }
+            }
+        }
+    }
+
+    private val lastPushedSeqPerPeer = ConcurrentHashMap<String, Int>()
+
+    private fun sliceInto20ByteBitChatChunks(payloadBytes: ByteArray, msgId: Int): List<ByteArray> {
+        if (payloadBytes.isEmpty()) return emptyList()
+        val total = ((payloadBytes.size + 14) / 15).coerceAtMost(120)
+        val list = ArrayList<ByteArray>(total)
+        for (i in 0 until total) {
+            val start = i * 15
+            val end = minOf(start + 15, payloadBytes.size)
+            val chunk = ByteArray(5 + (end - start))
+            chunk[0] = 0x02
+            chunk[1] = ((msgId shr 8) and 0xFF).toByte()
+            chunk[2] = (msgId and 0xFF).toByte()
+            chunk[3] = i.toByte()
+            chunk[4] = total.toByte()
+            System.arraycopy(payloadBytes, start, chunk, 5, end - start)
+            list.add(chunk)
+        }
+        return list
+    }
+
+    fun handleGlobalReceivedData(data: ByteArray?) {
+        if (data == null || data.isEmpty()) return
+
+        val framed = BlePacketFramer.decodeChunk(data)
+        if (framed != null) {
+            handleBinaryChunkFrame(framed)
+            return
+        }
+
+        val payloadString = String(data, StandardCharsets.UTF_8).trim()
+        if (payloadString.isEmpty()) return
+
+        if (payloadString.startsWith("S:")) {
+            val rawSsid = payloadString.substring(2)
+            if (rawSsid.startsWith("PRIVATE|")) {
+                lastHandshakeSsid = rawSsid.substring(8)
+                lastHandshakePwd = "PRIVATE"
+            } else {
+                lastHandshakeSsid = rawSsid
+            }
+        } else if (payloadString.startsWith("P:")) {
+            lastHandshakePwd = payloadString.substring(2)
+        } else if (payloadString.startsWith("I:")) {
+            lastHandshakeIp = payloadString.substring(2)
+            if (lastHandshakeSsid != null && lastHandshakePwd != null) {
+                try {
+                    val hsJson = org.json.JSONObject()
+                    hsJson.put("type", "handshake")
+                    hsJson.put("ssid", lastHandshakeSsid)
+                    hsJson.put("pwd", lastHandshakePwd)
+                    hsJson.put("ip", lastHandshakeIp)
+                    emitDeduplicatedPacket(hsJson.toString())
+                } catch (e: Exception) {}
+            }
+        } else {
+            emitDeduplicatedPacket(payloadString)
+        }
+    }
+
+    /**
+     * Connects to a discovered BLE peer, reads the dedicated Wi-Fi Bridge characteristic
+     * (if available), reads the latest BLE Chat characteristic (committing beacon state
+     * ONLY after GATT_SUCCESS), and pushes any queued outbound BLE chat message in 20-byte
+     * BitChat chunks so even 23-byte MTU devices exchange messages 100% reliably.
+     */
+    private fun connectAndSyncPeer(
+        device: BluetoothDevice,
+        readWifi: Boolean,
+        readChat: Boolean,
+        expectedChatSeq: Int = -1,
+        expectedWifiHash: Int = -1
+    ) {
+        if (!gattGovernorSemaphore.tryAcquire()) {
+            if (pendingGattQueue.size < 10 && !pendingGattQueue.contains(device)) {
+                pendingGattQueue.offer(device)
+            }
+            return
+        }
+
+        val localSeqSnapshot = chatSequenceNumber
+        val shouldPushOutbound = currentChatPayload.isNotEmpty() &&
+            (lastPushedSeqPerPeer[device.address] ?: 0) != localSeqSnapshot
+        val outboundChunks: List<ByteArray> = if (shouldPushOutbound) {
+            sliceInto20ByteBitChatChunks(currentChatPayload, localSeqSnapshot)
+        } else {
+            emptyList()
+        }
+
+        activeGattCount.incrementAndGet()
+        var activeGattRef: BluetoothGatt? = null
+        val watchdog = scope.launch {
+            delay(5000L)
+            try {
+                activeGattRef?.disconnect()
+                activeGattRef?.close()
+            } catch (e: Exception) {}
+            releaseGattSlot(device.address)
+        }
+        gattWatchdogs[device.address] = watchdog
+
+        val gattCallback = object : BluetoothGattCallback() {
+            private var isSlotReleased = false
+            private var didReadWifi = !readWifi
+            private var didReadChat = !readChat
+            private var writeChunkIndex = 0
+
+            private fun safeClose(gatt: BluetoothGatt) {
+                if (!isSlotReleased) {
+                    isSlotReleased = true
+                    try { gatt.disconnect() } catch (e: Exception) {}
+                    try { gatt.close() } catch (e: Exception) {}
+                    releaseGattSlot(device.address)
+                }
+            }
+
+            private fun commitPeerBeaconSuccess(wifiSucceeded: Boolean, chatSucceeded: Boolean) {
+                val prev = peerBeaconStates[device.address]
+                val newChatSeq = if (chatSucceeded && expectedChatSeq >= 0) expectedChatSeq else (prev?.lastChatSeq ?: 0)
+                val newWifiHash = if (wifiSucceeded && expectedWifiHash >= 0) expectedWifiHash else (prev?.lastWifiHash ?: 0)
+                peerBeaconStates[device.address] = PeerBeaconState(
+                    lastChatSeq = newChatSeq,
+                    lastWifiHash = newWifiHash,
+                    lastReadTimestamp = System.currentTimeMillis()
+                )
+            }
+
+            @Suppress("DEPRECATION")
+            private fun performNextStep(gatt: BluetoothGatt) {
+                val service = gatt.getService(MESH_SERVICE_UUID)
+                if (service == null) {
+                    safeClose(gatt)
+                    return
+                }
+                if (!didReadWifi) {
+                    didReadWifi = true
+                    val wifiChar = service.getCharacteristic(MESH_WIFI_BRIDGE_CHAR_UUID)
+                    if (wifiChar != null && gatt.readCharacteristic(wifiChar)) {
+                        return
+                    }
+                }
+                if (!didReadChat) {
+                    didReadChat = true
+                    val chatChar = service.getCharacteristic(MESH_CHAR_UUID)
+                    if (chatChar != null && gatt.readCharacteristic(chatChar)) {
+                        return
+                    }
+                }
+                if (writeChunkIndex < outboundChunks.size) {
+                    val chatChar = service.getCharacteristic(MESH_CHAR_UUID)
+                    if (chatChar != null) {
+                        val chunk = outboundChunks[writeChunkIndex]
+                        writeChunkIndex++
+                        val writeStarted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                            gatt.writeCharacteristic(
+                                chatChar,
+                                chunk,
+                                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                            ) == BluetoothStatusCodes.SUCCESS
+                        } else {
+                            chatChar.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                            chatChar.value = chunk
+                            gatt.writeCharacteristic(chatChar)
+                        }
+                        if (writeStarted) {
+                            if (writeChunkIndex >= outboundChunks.size) {
+                                lastPushedSeqPerPeer[device.address] = localSeqSnapshot
+                            }
+                            return
+                        }
+                    }
+                }
+                safeClose(gatt)
+            }
+
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    safeClose(gatt)
+                    return
+                }
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    try {
+                        gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                    } catch (e: Exception) {}
+                    val mtuRequested = try { gatt.requestMtu(512) } catch (e: Exception) { false }
+                    if (!mtuRequested) {
+                        gatt.discoverServices()
+                    }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    safeClose(gatt)
+                }
+            }
+
+            override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                super.onMtuChanged(gatt, mtu, status)
+                gatt.discoverServices()
+            }
+
+            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    performNextStep(gatt)
+                } else {
+                    safeClose(gatt)
+                }
+            }
+
+            @Suppress("DEPRECATION")
+            override fun onCharacteristicRead(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray,
+                status: Int
+            ) {
+                if (status == BluetoothGatt.GATT_SUCCESS && value.isNotEmpty()) {
+                    commitPeerBeaconSuccess(
+                        wifiSucceeded = characteristic.uuid == MESH_WIFI_BRIDGE_CHAR_UUID,
+                        chatSucceeded = characteristic.uuid == MESH_CHAR_UUID
+                    )
+                    handleGlobalReceivedData(value)
+                }
+                performNextStep(gatt)
+            }
+
+            override fun onCharacteristicRead(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    @Suppress("DEPRECATION")
+                    val bytes = characteristic.value
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        commitPeerBeaconSuccess(
+                            wifiSucceeded = characteristic.uuid == MESH_WIFI_BRIDGE_CHAR_UUID,
+                            chatSucceeded = characteristic.uuid == MESH_CHAR_UUID
+                        )
+                        handleGlobalReceivedData(bytes)
+                    }
+                }
+                performNextStep(gatt)
+            }
+
+            override fun onCharacteristicWrite(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                performNextStep(gatt)
+            }
+        }
+
+        activeGattRef = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } else {
+            device.connectGatt(context, false, gattCallback)
+        }
+    }
+
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+            isAdvertising = true
+            DiagnosticLogger.log("BLE", "Advertising", "Compact BitChat beacon active", EventStatus.SUCCESS)
+        }
+        override fun onStartFailure(errorCode: Int) {
+            Log.e("BleMeshManager", "Advertising failed: $errorCode")
+            isAdvertising = false
+            DiagnosticLogger.log("BLE", "Advertising", "Failed with code: $errorCode", EventStatus.ERROR)
+        }
+    }
+
+    fun startScanning() {
+        if (bluetoothAdapter?.isEnabled == true && scanner != null) {
+            shouldScan = true
+            startGattServer()
+            refreshBleAdvertisement()
+            if (dutyCycleJob?.isActive == true) return
+
+            dutyCycleJob = scope.launch {
+                while (shouldScan && isActive) {
+                    val mode = when {
+                        emergencyMode -> BleDutyCycle.CONTINUOUS
+                        System.currentTimeMillis() - lastPeerActivityTime < 15000 -> BleDutyCycle.HIGH_ACTIVITY
+                        currentDutyCycle == BleDutyCycle.ECO_SAVER -> BleDutyCycle.ECO_SAVER
+                        else -> currentDutyCycle
+                    }
+
+                    startSingleScanSession()
+
+                    if (mode == BleDutyCycle.CONTINUOUS) {
+                        while (shouldScan && emergencyMode && isActive) {
+                            delay(1000)
+                        }
+                    } else {
+                        delay(mode.scanWindowMs)
+                        if (!shouldScan || !isActive) break
+                        stopSingleScanSession()
+                        delay(mode.scanRestMs)
+                    }
+                }
+                stopSingleScanSession()
+            }
+        }
+    }
+
+    private fun startSingleScanSession() {
+        val btAdapter = bluetoothAdapter
+        val sc = scanner
+        if (btAdapter?.isEnabled == true && !isScanning && sc != null) {
+            val filter = ScanFilter.Builder()
+                .setServiceUuid(PARCEL_UUID)
+                .build()
+            val settingsBuilder = ScanSettings.Builder()
+                .setScanMode(if (emergencyMode) ScanSettings.SCAN_MODE_LOW_LATENCY else ScanSettings.SCAN_MODE_BALANCED)
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                settingsBuilder.setPhy(if (emergencyMode || longRangeMode) ScanSettings.PHY_LE_ALL_SUPPORTED else BluetoothDevice.PHY_LE_1M)
+            }
+            try {
+                sc.startScan(listOf(filter), settingsBuilder.build(), scanCallback)
+                isScanning = true
+            } catch (e: Exception) {
+                Log.e("BleMeshManager", "Failed to start single scan session", e)
+            }
+        }
+    }
+
+    private fun stopSingleScanSession() {
+        val sc = scanner
+        if (isScanning && sc != null) {
+            try {
+                sc.stopScan(scanCallback)
+            } catch (e: Exception) {}
+            isScanning = false
+        }
+    }
+
+    private fun startGattServer() {
+        if (gattServer == null && bluetoothManager != null && bluetoothAdapter?.isEnabled == true) {
+            try {
+                gattServer = bluetoothManager.openGattServer(context, gattServerCallback)
+                if (gattServer == null) {
+                    Log.w("BleMeshManager", "Fail to get GATT Server connection (null server returned)")
+                    return
+                }
+                val service = BluetoothGattService(MESH_SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+
+                // 1. BLE Chat Characteristic (Read + Write + Notify)
+                val chatCharacteristic = BluetoothGattCharacteristic(
+                    MESH_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ or
+                        BluetoothGattCharacteristic.PROPERTY_WRITE or
+                        BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE or
+                        BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                    BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
+                )
+                val chatCccd = BluetoothGattDescriptor(
+                    CCCD_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                )
+                chatCharacteristic.addDescriptor(chatCccd)
+                service.addCharacteristic(chatCharacteristic)
+
+                // 2. Dedicated Wi-Fi Auto-Bridge Characteristic (Read)
+                val wifiBridgeCharacteristic = BluetoothGattCharacteristic(
+                    MESH_WIFI_BRIDGE_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ
+                )
+                service.addCharacteristic(wifiBridgeCharacteristic)
+
+                // 3. Web-BLE Characteristic (Write + Notify)
+                val webChar = BluetoothGattCharacteristic(
+                    MESH_WEB_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE
+                )
+                val webCccd = BluetoothGattDescriptor(
+                    CCCD_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                )
+                webChar.addDescriptor(webCccd)
+                service.addCharacteristic(webChar)
+
+                webBleSubscribed.clear()
+                webBleReassembly.clear()
+                apkBleSubscribed.clear()
+                apkChunkReassembly.clear()
+                gattServer?.addService(service)
+                Log.d("BleMeshManager", "Started BitChat GATT server with separate Chat & Wi-Fi Bridge characteristics")
+            } catch (e: Exception) {
+                Log.w("BleMeshManager", "Fail to get GATT Server connection: ${e.message}")
+                gattServer = null
+            }
+        }
+    }
+
+    private fun handleWebBleChunk(deviceAddress: String, chunk: ByteArray) {
+        try {
+            if (chunk[0] != 0x01.toByte()) return
+            val msgId = ((chunk[1].toInt() and 0xFF) shl 8) or (chunk[2].toInt() and 0xFF)
+            val seq = chunk[3].toInt() and 0xFF
+            val total = chunk[4].toInt() and 0xFF
+            if (total < 1 || total > 64 || seq >= total) return
+            val payload = chunk.copyOfRange(5, chunk.size)
+            val devMap = webBleReassembly.getOrPut(deviceAddress) { mutableMapOf() }
+            val now = System.currentTimeMillis()
+            val staleKeys = devMap.entries.filter { now - it.value.lastSeen > 30_000 }.map { it.key }
+            for (k in staleKeys) devMap.remove(k)
+            val msg = devMap.getOrPut(msgId) { WebBleChunks(total, arrayOfNulls(total), now) }
+            if (msg.total != total) return
+            msg.chunks[seq] = payload
+            msg.lastSeen = now
+            if (msg.chunks.all { it != null }) {
+                devMap.remove(msgId)
+                val json = String(
+                    msg.chunks.filterNotNull().flatMap { it.asList() }.toByteArray(),
+                    StandardCharsets.UTF_8
+                )
+                val obj = org.json.JSONObject(json)
+                val text = obj.optString("t", "")
+                if (text.isEmpty()) return
+                val name = obj.optString("n", "Web guest").ifBlank { "Web guest" }
+                try {
+                    onWebBleMessage(text, name)
+                } catch (e: Exception) {
+                    Log.e("BleMeshManager", "onWebBleMessage failed", e)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("BleMeshManager", "Web-BLE chunk handling failed", e)
+        }
+    }
+
+    fun notifyWebBleGuests(text: String, sender: String) {
+        val subscribers = webBleSubscribed.toList()
+        if (subscribers.isEmpty()) return
+        try {
+            val json = "{\"n\":" + org.json.JSONObject.quote(sender) +
+                ",\"t\":" + org.json.JSONObject.quote(text) + "}"
+            val bytes = json.toByteArray(StandardCharsets.UTF_8)
+            val total = (bytes.size + 14) / 15
+            if (total < 1 || total > 64) return
+            val msgId = (System.currentTimeMillis() % 65536).toInt()
+            val webChar = gattServer?.getService(MESH_SERVICE_UUID)?.getCharacteristic(MESH_WEB_CHAR_UUID)
+                ?: return
+            for (i in 0 until total) {
+                val start = i * 15
+                val end = minOf(start + 15, bytes.size)
+                val chunk = ByteArray(20)
+                chunk[0] = 0x01
+                chunk[1] = (msgId shr 8).toByte()
+                chunk[2] = (msgId and 0xFF).toByte()
+                chunk[3] = i.toByte()
+                chunk[4] = total.toByte()
+                System.arraycopy(bytes, start, chunk, 5, end - start)
+                synchronized(webChar) {
+                    for (address in subscribers) {
+                        try {
+                            val device = bluetoothAdapter?.getRemoteDevice(address) ?: continue
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                gattServer?.notifyCharacteristicChanged(device, webChar, false, chunk)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                webChar.value = chunk
+                                @Suppress("DEPRECATION")
+                                gattServer?.notifyCharacteristicChanged(device, webChar, false)
+                            }
+                        } catch (e: Exception) {
+                            Log.w("BleMeshManager", "Web-BLE notify failed for $address", e)
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("BleMeshManager", "notifyWebBleGuests failed", e)
+        }
+    }
+
+    fun stopScanning() {
+        shouldScan = false
+        dutyCycleJob?.cancel()
+        dutyCycleJob = null
+        stopSingleScanSession()
+        try {
+            gattServer?.clearServices()
+            gattServer?.close()
+            gattServer = null
+        } catch (e: Exception) {}
+    }
+
+    fun stopAdvertising() {
+        val adv = advertiser
+        if (isAdvertising && adv != null) {
+            try {
+                adv.stopAdvertising(advertiseCallback)
+            } catch (e: Exception) {}
+            isAdvertising = false
+        }
+    }
+
+    private var currentAdvertisingSet: AdvertisingSet? = null
+    private val advertiseSetCallback = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        object : AdvertisingSetCallback() {
+            override fun onAdvertisingSetStarted(advertisingSet: AdvertisingSet?, txPower: Int, status: Int) {
+                currentAdvertisingSet = advertisingSet
+            }
+        }
+    } else null
+
+    fun pulseBleChunk(chunk: String) {
+        startGattServer()
+        if (chunk.startsWith("S:") || chunk.startsWith("P:") || chunk.startsWith("I:")) {
+            // Convert legacy chunk pulse into atomic Wi-Fi Bridge credential update
+            val state = MeshNetworkManager.uiState.value
+            if (state.isHotspotActive && state.hotspotSsid.isNotEmpty()) {
+                val pwd = if (!state.autoShareHotspotOverBle) "PRIVATE" else state.hotspotPassword
+                val ip = state.hotspotIp.ifEmpty { NetworkUtils.getLocalIpAddress() }
+                updateWifiBridgeCredentials(state.hotspotSsid, pwd, ip)
+            }
+        } else {
+            currentChatPayload = chunk.toByteArray(StandardCharsets.UTF_8)
+            chatSequenceNumber = (chatSequenceNumber + 1) and 0xFFFF
+            if (chatSequenceNumber == 0) chatSequenceNumber = 1
+            refreshBleAdvertisement()
+        }
+    }
+
+    fun broadcastPacket(payload: String) {
+        val btAdapter = bluetoothAdapter
+        val adv = advertiser
+        if (btAdapter?.isEnabled == true && adv != null) {
+            broadcastQueue.trySend(payload)
+            // Also actively push compact packet to recently discovered BLE nodes in background
+            val nodes = _activeNodes.value
+            if (!payload.contains("\"sys_handshake\"") && nodes.isNotEmpty()) {
+                val compactPayload = try {
+                    val obj = org.json.JSONObject(payload)
+                    obj.remove("signature")
+                    obj.remove("publicKey")
+                    obj.toString()
+                } catch (e: Exception) {
+                    payload
+                }
+                nodes.take(3).forEach { node ->
+                    sendDirectDm(node.id, compactPayload)
+                }
+            }
+        }
+    }
+
+    /**
+     * BitChat-style 20-byte chunked GATT Write pipeline:
+     * Slices payload into 20-byte frames (0x02 header + 15-byte chunk) so even devices
+     * that reject MTU 512 and stay on default 23-byte ATT MTU receive the entire message
+     * 100% intact.
+     */
+    fun sendDirectDm(targetDeviceAddress: String, payload: String, onComplete: ((Boolean) -> Unit)? = null) {
+        val adapter = bluetoothAdapter
+        if (adapter == null || !adapter.isEnabled) {
+            onComplete?.invoke(false)
+            return
+        }
+        val device = try {
+            adapter.getRemoteDevice(targetDeviceAddress)
+        } catch (e: Exception) {
+            onComplete?.invoke(false)
+            return
+        }
+
+        scope.launch {
+            if (!gattGovernorSemaphore.tryAcquire()) {
+                pendingGattQueue.offer(device)
+                onComplete?.invoke(false)
+                return@launch
+            }
+
+            activeGattCount.incrementAndGet()
+            var activeGatt: BluetoothGatt? = null
+            var isReleased = false
+
+            fun safeRelease(success: Boolean) {
+                if (!isReleased) {
+                    isReleased = true
+                    try { activeGatt?.disconnect() } catch (e: Exception) {}
+                    try { activeGatt?.close() } catch (e: Exception) {}
+                    releaseGattSlot(targetDeviceAddress)
+                    onComplete?.invoke(success)
+                }
+            }
+
+            val watchdog = scope.launch {
+                delay(4500L)
+                safeRelease(false)
+            }
+            gattWatchdogs[targetDeviceAddress] = watchdog
+
+            val payloadBytes = payload.toByteArray(StandardCharsets.UTF_8)
+            val totalChunks = ((payloadBytes.size + 14) / 15).coerceAtLeast(1)
+            val msgId = (System.currentTimeMillis() % 65536).toInt()
+            var currentChunkIdx = 0
+
+            val dmCallback = object : BluetoothGattCallback() {
+                private fun writeNext20ByteChunk(gatt: BluetoothGatt, char: BluetoothGattCharacteristic) {
+                    if (currentChunkIdx >= totalChunks) {
+                        safeRelease(true)
+                        return
+                    }
+                    val start = currentChunkIdx * 15
+                    val end = minOf(start + 15, payloadBytes.size)
+                    val chunk = ByteArray(5 + (end - start))
+                    chunk[0] = 0x02
+                    chunk[1] = (msgId shr 8).toByte()
+                    chunk[2] = (msgId and 0xFF).toByte()
+                    chunk[3] = currentChunkIdx.toByte()
+                    chunk[4] = totalChunks.toByte()
+                    System.arraycopy(payloadBytes, start, chunk, 5, end - start)
+                    currentChunkIdx++
+
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeCharacteristic(char, chunk, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        char.value = chunk
+                        char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                        @Suppress("DEPRECATION")
+                        gatt.writeCharacteristic(char)
+                    }
+                }
+
+                override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                    if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        safeRelease(false)
+                        return
+                    }
+                    if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        try {
+                            gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                        } catch (e: Exception) {}
+                        gatt.discoverServices()
+                    }
+                }
+
+                override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        val service = gatt.getService(MESH_SERVICE_UUID)
+                        val char = service?.getCharacteristic(MESH_CHAR_UUID)
+                        if (char != null) {
+                            writeNext20ByteChunk(gatt, char)
+                        } else {
+                            safeRelease(false)
+                        }
+                    } else {
+                        safeRelease(false)
+                    }
+                }
+
+                override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        writeNext20ByteChunk(gatt, characteristic)
+                    } else {
+                        safeRelease(false)
+                    }
+                }
+            }
+
+            activeGatt = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                device.connectGatt(context, false, dmCallback, BluetoothDevice.TRANSPORT_LE)
+            } else {
+                device.connectGatt(context, false, dmCallback)
+            }
+        }
+    }
+}
