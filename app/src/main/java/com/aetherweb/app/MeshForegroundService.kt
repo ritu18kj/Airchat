@@ -229,7 +229,14 @@ object MeshNetworkManager {
                     LifelineManager.checkAndHandleGatewayCommand(appContext, text, sender, webMsg.id)
                     LifelineManager.publishToCloudBridgeIfActive(appContext, webMsg.id, "web_client", sender, text)
                 }
-                meshRouter.routeLocalMessage("${sender}: $text")
+                val webChatPacket = com.aetherweb.app.protocol.MeshPacket.Chat(
+                    message = text,
+                    senderName = sender,
+                    senderHandle = "@web",
+                    recipientId = null,
+                    messageId = webMsg.id
+                )
+                meshRouter.routePacket(webChatPacket)
                 fanOutToGuests(text, sender)
         }
 

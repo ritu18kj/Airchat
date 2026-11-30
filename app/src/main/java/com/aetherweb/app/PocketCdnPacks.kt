@@ -375,8 +375,22 @@ object PocketCdnPacks {
   .msg.me { align-self: flex-end; background: #005c4b; }
   .msg-sender { font-size: 10px; font-weight: 700; color: var(--blue); margin-bottom: 2px; }
   .msg a { color: var(--neon); font-weight: 700; }
-  .chat-input-row { display: flex; padding: 8px; gap: 6px; background: var(--panel); border-top: 1px solid #2a3942; }
+  .file-card { background: rgba(11, 20, 26, 0.55); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 8px 10px; margin-top: 4px; display: flex; flex-direction: column; gap: 7px; min-width: 210px; }
+  .file-card-top { display: flex; align-items: center; gap: 9px; }
+  .file-badge { width: 36px; height: 36px; border-radius: 8px; background: rgba(37, 211, 102, 0.18); border: 1px solid var(--neon); color: var(--neon); font-weight: 800; font-size: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .file-meta { flex: 1; overflow: hidden; }
+  .file-name { font-weight: 700; font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .file-sub { font-size: 10px; color: var(--muted); margin-top: 2px; }
+  .file-actions { display: flex; gap: 6px; }
+  .file-btn-dl { flex: 1; background: var(--green); color: #fff !important; text-decoration: none; text-align: center; padding: 5px 8px; border-radius: 7px; font-size: 11px; font-weight: 700; display: inline-block; }
+  .file-btn-open { background: var(--panel); color: var(--text) !important; border: 1px solid #2a3942; text-decoration: none; text-align: center; padding: 5px 8px; border-radius: 7px; font-size: 11px; font-weight: 700; display: inline-block; }
+  .file-preview-img { max-width: 100%; max-height: 180px; border-radius: 8px; object-fit: cover; cursor: pointer; display: block; }
+  .chat-input-row { display: flex; padding: 8px; gap: 6px; background: var(--panel); border-top: 1px solid #2a3942; align-items: center; }
   .chat-input-row input { flex: 1; background: var(--bg); border: 1px solid #2a3942; color: var(--text); border-radius: 8px; padding: 7px 10px; font-size: 12px; outline: none; }
+  .cmd-strip { display: flex; gap: 5px; padding: 5px 8px; background: #162229; border-top: 1px solid #222e35; align-items: center; overflow-x: auto; }
+  .cmd-chip { background: var(--panel); color: var(--text); border: 1px solid #2a3942; border-radius: 999px; padding: 3px 9px; font-size: 10.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+  .cmd-chip.active { background: #3b2d54; color: #e9d5ff; border-color: var(--purple); }
+  .sticky-badge { display: none; align-items: center; gap: 4px; background: #3b2d54; color: #e9d5ff; border: 1px solid var(--purple); border-radius: 7px; padding: 4px 7px; font-size: 11px; font-weight: 800; cursor: pointer; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -408,15 +422,13 @@ object PocketCdnPacks {
 
   <div class="clip-card">
     <div style="display:flex;justify-content:space-between;align-items:center;">
-      <span style="font-size:11px;font-weight:700;color:var(--blue);">📋 2-Way Live Clipboard (Auto-Sync)</span>
-      <div style="display:flex;gap:4px;">
-        <button class="btn-icon" onclick="copyCurrentClipInput()">📄 Copy</button>
-        <button class="btn-icon" onclick="pullPhoneClipboard(true)">📥 Pull</button>
-      </div>
+      <span style="font-size:11px;font-weight:700;color:var(--blue);">📋 2-Way Live Clipboard (Auto-Syncs with Phone)</span>
+      <span id="clip-status" style="font-size:10px;color:var(--neon);font-weight:700;">Live</span>
     </div>
     <div class="clip-row">
-      <input class="clip-input" id="clip-text" placeholder="Type or paste text/code/OTP to beam to phone..." onkeydown="if(event.key==='Enter')pushClipboardToPhone()" />
-      <button class="btn-green" onclick="pushClipboardToPhone()">Beam</button>
+      <input class="clip-input" id="clip-text" placeholder="Phone clipboard appears here • Or type/paste to send..." onkeydown="if(event.key==='Enter')pushClipboardToPhone()" />
+      <button class="btn-icon" id="btn-copy-clip" onclick="copyCurrentClipInput()" title="Copy text in box to this device">📋 Copy</button>
+      <button class="btn-green" onclick="pushClipboardToPhone()" title="Send text in box to phone clipboard">📲 Send to Phone</button>
     </div>
   </div>
 
@@ -433,7 +445,15 @@ object PocketCdnPacks {
 
   <div class="chat-box">
     <div class="messages" id="messages"></div>
+    <div class="cmd-strip">
+      <span style="font-size:10px;color:var(--muted);font-weight:700;">Sticky Mode:</span>
+      <button class="cmd-chip" id="chip-ask" onclick="toggleDockStickyCmd('/ask')">🧠 /ask AI</button>
+      <button class="cmd-chip" id="chip-wiki" onclick="toggleDockStickyCmd('/wiki')">📚 /wiki</button>
+      <button class="cmd-chip" id="chip-weather" onclick="toggleDockStickyCmd('/weather')">🌦️ /weather</button>
+      <button class="cmd-chip" id="chip-tr" onclick="toggleDockStickyCmd('/tr')">🌐 /tr</button>
+    </div>
     <div class="chat-input-row">
+      <span id="sticky-badge" class="sticky-badge" onclick="setDockStickyCmd('')" title="Click to exit sticky mode"></span>
       <input id="chat-input" placeholder="Message phone or /ask AI..." onkeydown="if(event.key==='Enter')sendDockChat()" />
       <button class="btn-green" onclick="sendDockChat()">Send</button>
     </div>
@@ -445,9 +465,12 @@ object PocketCdnPacks {
   let phoneLanIp = localStorage.getItem('airchat_dock_ip') || "$cleanIp";
   let lanReachable = false;
   let lanWs = null;
+  let lanReconnectTimer = null;
   let cloudEs = null;
   let seenIds = new Set();
+  let recentFingerprints = new Map();
   let lastPhoneClipTimestamp = 0;
+  let activeStickyCmd = "";
 
   // Local-LLM Worker State (Ollama :11434 / LM Studio :1234)
   let localLlmEnabled = false;
@@ -460,6 +483,38 @@ object PocketCdnPacks {
   document.getElementById('pin-input').value = currentPin;
   document.getElementById('ip-input').value = phoneLanIp;
 
+  function setDockStickyCmd(cmd) {
+    activeStickyCmd = cmd || "";
+    const badge = document.getElementById('sticky-badge');
+    const inp = document.getElementById('chat-input');
+    ['ask','wiki','weather','tr'].forEach(k => {
+      const el = document.getElementById('chip-' + k);
+      if (el) el.classList.toggle('active', activeStickyCmd === '/' + k);
+    });
+    if (activeStickyCmd) {
+      badge.style.display = 'inline-flex';
+      badge.innerText = activeStickyCmd + ' ✕';
+      inp.placeholder = activeStickyCmd === '/ask' ? 'Ask AI anything (sticky)...' :
+                        activeStickyCmd === '/wiki' ? 'Search Wikipedia topic or question...' :
+                        activeStickyCmd === '/weather' ? 'Enter city name...' : 'e.g. hindi Hello friend';
+    } else {
+      badge.style.display = 'none';
+      inp.placeholder = 'Message phone or /ask AI...';
+    }
+    inp.focus();
+  }
+
+  function toggleDockStickyCmd(cmd) {
+    setDockStickyCmd(activeStickyCmd === cmd ? '' : cmd);
+  }
+
+  function flashClipStatus(label) {
+    const el = document.getElementById('clip-status');
+    if (!el) return;
+    el.innerText = label;
+    setTimeout(() => { el.innerText = 'Live'; }, 2400);
+  }
+
   function setStatus(text, isLan) {
     lanReachable = isLan;
     document.getElementById('status-label').innerText = text;
@@ -467,15 +522,204 @@ object PocketCdnPacks {
     document.getElementById('ip-badge').innerText = isLan ? (phoneLanIp + ':8080 (LAN)') : ('PIN ' + currentPin);
   }
 
-  function appendMsg(sender, text, isMe) {
+  function isDuplicateContent(sender, text) {
+    const cleanSender = (sender || '').replace(/[☁️🌐]/g, '').trim().toLowerCase();
+    const key = cleanSender + '|' + (text || '').trim();
+    const now = Date.now();
+    for (const [k, ts] of recentFingerprints.entries()) {
+      if (now - ts > 15000) recentFingerprints.delete(k);
+    }
+    if (recentFingerprints.has(key)) return true;
+    recentFingerprints.set(key, now);
+    return false;
+  }
+
+  function formatFileBytes(bytes) {
+    if (!bytes || isNaN(bytes) || bytes <= 0) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function extractCleanFileName(urlOrName) {
+    if (!urlOrName) return 'shared_file';
+    const noQuery = String(urlOrName).split('?')[0].split('#')[0];
+    const seg = noQuery.substring(noQuery.lastIndexOf('/') + 1);
+    try { return decodeURIComponent(seg) || 'shared_file'; } catch (e) { return seg || 'shared_file'; }
+  }
+
+  function appendFileCard(sender, rawFileName, fileUrl, sizeStr, isMe) {
+    if (!fileUrl) return;
+    const cleanName = extractCleanFileName(rawFileName || fileUrl);
+    const dotIdx = cleanName.lastIndexOf('.');
+    const ext = (dotIdx > 0 && dotIdx < cleanName.length - 1) ? cleanName.substring(dotIdx + 1).toUpperCase().slice(0, 5) : 'FILE';
+    const isImg = /\.(jpg|jpeg|png|gif|webp|bmp|svg)$/i.test(cleanName);
+    const isAudio = /\.(mp3|wav|m4a|ogg|opus|aac|webm)$/i.test(cleanName);
+    const isVideo = /\.(mp4|mov|mkv)$/i.test(cleanName);
+    const dlUrl = (fileUrl.includes(':8080/files/') && !fileUrl.includes('download=true'))
+      ? (fileUrl + (fileUrl.includes('?') ? '&' : '?') + 'download=true')
+      : fileUrl;
+
     const box = document.getElementById('messages');
     const div = document.createElement('div');
     div.className = 'msg' + (isMe ? ' me' : '');
-    let htmlText = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    htmlText = htmlText.replace(/(https?:\/\/[^\s]+)/g, '<a href="$1" target="_blank">📥 Open / Download File</a>');
+
+    const safeNameHtml = cleanName.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const safeSenderHtml = (sender || 'Phone').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const subLabel = sizeStr ? (ext + ' • ' + sizeStr) : (ext + ' File');
+
+    let mediaPreviewHtml = '';
+    if (isImg) {
+      mediaPreviewHtml = '<img class="file-preview-img" src="' + fileUrl + '" alt="' + safeNameHtml + '" onclick="window.open(\'' + fileUrl + '\', \'_blank\')" />';
+    } else if (isAudio) {
+      mediaPreviewHtml = '<audio controls src="' + fileUrl + '" style="width:100%;height:34px;"></audio>';
+    } else if (isVideo) {
+      mediaPreviewHtml = '<video controls src="' + fileUrl + '" style="max-width:100%;max-height:180px;border-radius:8px;"></video>';
+    }
+
+    div.innerHTML =
+      '<div class="msg-sender">' + safeSenderHtml + '</div>' +
+      '<div class="file-card">' +
+        mediaPreviewHtml +
+        '<div class="file-card-top">' +
+          '<div class="file-badge">' + ext + '</div>' +
+          '<div class="file-meta">' +
+            '<div class="file-name" title="' + safeNameHtml + '">' + safeNameHtml + '</div>' +
+            '<div class="file-sub">' + subLabel + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="file-actions">' +
+          '<a class="file-btn-dl" href="' + dlUrl + '" download="' + safeNameHtml + '" target="_blank">⬇️ Download File</a>' +
+          '<a class="file-btn-open" href="' + fileUrl + '" target="_blank">↗️ Open</a>' +
+        '</div>' +
+      '</div>';
+
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function appendMsg(sender, text, isMe) {
+    if (!text || !text.trim()) return;
+    const trimmed = text.trim();
+
+    // Detect file share messages ("Shared a file: http...", "/files/...", or ntfy file links) and render as a real File Card
+    const fileUrlMatch = trimmed.match(/https?:\/\/[^\s<]+/);
+    if (fileUrlMatch && (trimmed.startsWith('Shared a file') || trimmed.startsWith('📂') ||
+        fileUrlMatch[0].includes(':8080/files/') || fileUrlMatch[0].includes('/file/'))) {
+      const url = fileUrlMatch[0];
+      const parenMatch = trimmed.match(/\(([^)]+\.[a-zA-Z0-9]{1,6})\)/);
+      const fName = parenMatch ? parenMatch[1] : extractCleanFileName(url);
+      appendFileCard(sender, fName, url, '', isMe);
+      return;
+    }
+
+    const box = document.getElementById('messages');
+    const div = document.createElement('div');
+    div.className = 'msg' + (isMe ? ' me' : '');
+    let htmlText = trimmed.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g, '<br>');
+    htmlText = htmlText.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank">$1</a>');
     div.innerHTML = '<div class="msg-sender">' + sender + '</div><div>' + htmlText + '</div>';
     box.appendChild(div);
     box.scrollTop = box.scrollHeight;
+  }
+
+  /**
+   * Unified Wire Packet Filter & Unwrapper for both LAN WebSocket and 6-Digit PIN Cloud Bridge.
+   * Filters out internal control packets (dock_discover, sys_identity, encrypted E2E1 frames,
+   * attachment.json, clipboard_sync) so the chat box ONLY shows real human & AI messages.
+   */
+  function handleIncomingWirePacket(rawSender, rawMessage, rawId, isFromCloud) {
+    if (!rawMessage) return;
+    let str = String(rawMessage).trim();
+    if (!str || str === 'You received a file: attachment.json' || str.startsWith('E2E1:')) return;
+
+    let sender = rawSender || 'Phone';
+    let msgId = rawId || '';
+    let senderId = '';
+    let displayText = str;
+
+    // Unwrap up to 2 layers of JSON if the wire payload is a JSON envelope
+    for (let depth = 0; depth < 2; depth++) {
+      if (!displayText.startsWith('{')) break;
+      try {
+        const inner = JSON.parse(displayText);
+        if (!inner || typeof inner !== 'object') break;
+
+        if (inner.id && !msgId) msgId = inner.id;
+        if (inner.messageId && !msgId) msgId = inner.messageId;
+        if (inner.senderId) senderId = inner.senderId;
+        if (inner.senderName || inner.sName || inner.sender) {
+          sender = inner.senderName || inner.sName || inner.sender;
+        }
+
+        // Auto-discover phone LAN IP if advertised inside packet
+        if (inner.localLanIp && (inner.localLanIp !== phoneLanIp || !lanReachable)) {
+          probeSingleIp(inner.localLanIp, 1600).then(w => lockOntoPhoneLan(w.ip, w.data)).catch(()=>{});
+        }
+
+        const pktType = (inner.type || inner.payloadType || '').toLowerCase();
+
+        // 1. Silent control / presence / discovery packets -> never render in chat
+        if (pktType === 'dock_discover' || pktType === 'sys_identity' || pktType === 'sys_handshake' ||
+            pktType === 'cluster_beacon' || pktType === 'presence' || pktType === 'voice_state' ||
+            pktType === 'ack' || pktType === 'ping' || inner.isLoopbackTest) {
+          return;
+        }
+
+        // 2. Live 2-way clipboard sync packet -> update clipboard input silently
+        if (pktType === 'clipboard_sync') {
+          if (senderId !== 'laptop_dock' && sender !== 'Laptop Dock' && inner.text) {
+            lastPhoneClipTimestamp = inner.timestamp || inner.ts || Date.now();
+            document.getElementById('clip-text').value = inner.text;
+            flashClipStatus('📥 Synced from Phone');
+          }
+          return;
+        }
+
+        // 3. Quick file drop packet -> show rich interactive File Card
+        if (pktType === 'quick_file_drop') {
+          if (senderId === 'laptop_dock' || sender === 'Laptop Dock') return;
+          if (inner.fileName && inner.fileBase64) {
+            if (msgId && seenIds.has(msgId)) return;
+            if (msgId) seenIds.add(msgId);
+            appendFileCard(sender, inner.fileName, inner.fileBase64, '', false);
+          }
+          return;
+        }
+
+        // 4. Encrypted APK-to-APK MeshPacket without plaintext chat field -> ignore on Web Dock
+        const candidateText = inner.message || inner.msg || inner.text || '';
+        if (inner.meshPacketJson && !candidateText) {
+          return;
+        }
+
+        if (candidateText && typeof candidateText === 'string') {
+          displayText = candidateText.trim();
+        } else {
+          // Unknown JSON control object with no human text
+          return;
+        }
+      } catch (e) {
+        break;
+      }
+    }
+
+    if (!displayText || displayText.startsWith('{') || displayText.startsWith('E2E1:') ||
+        displayText === 'You received a file: attachment.json') {
+      return;
+    }
+
+    if (senderId === 'laptop_dock' || sender === 'LaptopDock' || sender === 'Laptop Dock' || sender === 'Laptop Dock 🌐') {
+      return;
+    }
+
+    if (msgId) {
+      if (seenIds.has(msgId)) return;
+      seenIds.add(msgId);
+    }
+    if (isDuplicateContent(sender, displayText)) return;
+
+    appendMsg(sender, displayText, false);
   }
 
   async function probeSingleIp(candidateIp, timeoutMs) {
@@ -507,6 +751,7 @@ object PocketCdnPacks {
     if (clipData && clipData.text && clipData.timestamp > lastPhoneClipTimestamp) {
       lastPhoneClipTimestamp = clipData.timestamp;
       document.getElementById('clip-text').value = clipData.text;
+      flashClipStatus('📥 Synced from Phone');
     }
     setStatus('Direct Local Wi-Fi Connected (Zero-QR)', true);
     connectLanWebSocket(phoneLanIp);
@@ -519,16 +764,19 @@ object PocketCdnPacks {
    */
   async function autoDiscoverPhoneWithoutQr() {
     const candidates = new Set();
+    const manualIp = (document.getElementById('ip-input').value || '').trim();
+    if (manualIp && manualIp !== '127.0.0.1') candidates.add(manualIp);
     if (phoneLanIp && phoneLanIp !== '127.0.0.1') candidates.add(phoneLanIp);
     candidates.add('192.168.43.1');
     candidates.add('192.168.49.1');
 
-    if (phoneLanIp && phoneLanIp.split('.').length === 4) {
-      const parts = phoneLanIp.split('.');
+    const seedIp = manualIp || phoneLanIp;
+    if (seedIp && seedIp.split('.').length === 4) {
+      const parts = seedIp.split('.');
       const prefix = parts[0] + '.' + parts[1] + '.' + parts[2] + '.';
       const last = parseInt(parts[3], 10);
       if (!isNaN(last)) {
-        for (let d = -4; d <= 4; d++) {
+        for (let d = -6; d <= 6; d++) {
           const oct = last + d;
           if (oct > 1 && oct < 255) candidates.add(prefix + oct);
         }
@@ -548,19 +796,31 @@ object PocketCdnPacks {
 
   function connectLanWebSocket(ip) {
     try {
-      if (lanWs) { try { lanWs.close(); } catch(e){} }
+      if (lanWs && lanWs.readyState <= 1) {
+        if (lanWs.url && lanWs.url.includes(ip + ':8080')) return;
+        try { lanWs.close(); } catch(e){}
+      }
       lanWs = new WebSocket('ws://' + ip + ':8080/ws?sender=LaptopDock');
+      lanWs.onopen = () => {
+        setStatus('Direct Local Wi-Fi Connected (Zero-QR)', true);
+      };
       lanWs.onmessage = (e) => {
         try {
           const obj = JSON.parse(e.data);
           if (obj.sender && obj.message) {
-            if (obj.sender === 'LaptopDock') return;
-            appendMsg(obj.sender, obj.message, false);
+            handleIncomingWirePacket(obj.sender, obj.message, obj.id ? ('lan_' + obj.id) : '', false);
           }
         } catch (err) {}
       };
       lanWs.onclose = () => {
-        lanReachable = false;
+        if (lanReconnectTimer) clearTimeout(lanReconnectTimer);
+        lanReconnectTimer = setTimeout(() => {
+          if (phoneLanIp) {
+            probeSingleIp(phoneLanIp, 1500).then(w => lockOntoPhoneLan(w.ip, w.data)).catch(() => {
+              setStatus('Connected via 6-Digit PIN Bridge', false);
+            });
+          }
+        }, 2500);
       };
     } catch (e) {}
   }
@@ -569,7 +829,7 @@ object PocketCdnPacks {
     if (cloudEs) { try { cloudEs.close(); } catch(e){} }
     const topic = 'airchat_room_' + pin;
     try {
-      cloudEs = new EventSource(RELAY_BASE + '/' + topic + '/sse?since=15m');
+      cloudEs = new EventSource(RELAY_BASE + '/' + topic + '/sse');
       cloudEs.onopen = () => {
         if (!lanReachable) setStatus('Connected via 6-Digit PIN Bridge', false);
         fetch(RELAY_BASE + '/' + topic, {
@@ -579,18 +839,23 @@ object PocketCdnPacks {
       };
       cloudEs.onmessage = (e) => {
         try {
-          const payload = JSON.parse(e.data);
-          const id = payload.id || '';
-          if (id && seenIds.has(id)) return;
-          if (id) seenIds.add(id);
-          if (payload.localLanIp && (payload.localLanIp !== phoneLanIp || !lanReachable)) {
-            probeSingleIp(payload.localLanIp, 1600).then(w => lockOntoPhoneLan(w.ip, w.data)).catch(()=>{});
+          const outer = JSON.parse(e.data);
+          if (outer.event && outer.event !== 'message') return;
+          const outerId = outer.id || '';
+
+          // Handle direct ntfy file attachments cleanly as a File Card (ignore attachment.json)
+          if (outer.attachment && outer.attachment.url) {
+            if (outer.attachment.name === 'attachment.json') return;
+            if (outerId && seenIds.has(outerId)) return;
+            if (outerId) seenIds.add(outerId);
+            const fName = outer.attachment.name || 'shared_file';
+            const fSize = formatFileBytes(outer.attachment.size || 0);
+            appendFileCard('Phone ☁️', fName, outer.attachment.url, fSize, false);
+            return;
           }
-          if (payload.senderId === 'laptop_dock') return;
-          const text = payload.message || payload.text || '';
-          if (text) {
-            appendMsg(payload.senderName || payload.sender || 'Phone', text, false);
-          }
+
+          const rawMsg = outer.message || outer.text || '';
+          handleIncomingWirePacket(outer.senderName || outer.sender || 'Phone ☁️', rawMsg, outerId, true);
         } catch (err) {}
       };
     } catch (e) {}
@@ -606,53 +871,80 @@ object PocketCdnPacks {
     connectCloudBridge(currentPin);
   }
 
-  // Background 2-way clipboard watcher (auto-pulls new phone clipboard copies)
+  // Background 2-way clipboard watcher & automatic LAN health recovery
   setInterval(() => {
-    if (lanReachable && phoneLanIp) {
+    if (phoneLanIp && phoneLanIp !== '127.0.0.1') {
       pullPhoneClipboard(false);
     }
   }, 2800);
 
+  window.addEventListener('focus', () => {
+    if (phoneLanIp && phoneLanIp !== '127.0.0.1') pullPhoneClipboard(false);
+  });
+
+  async function tryDirectLanFileUpload(ip, file) {
+    if (!ip || ip === '127.0.0.1') return null;
+    try {
+      const fd = new FormData();
+      fd.append('sender', 'Laptop Dock');
+      fd.append('file', file, file.name);
+      const res = await fetch('http://' + ip + ':8080/upload', { method: 'POST', body: fd });
+      if (res.ok) {
+        const bodyText = (await res.text()).trim();
+        const dlUrl = bodyText.startsWith('http') ? bodyText : ('http://' + ip + ':8080/files/' + encodeURIComponent(file.name));
+        setStatus('Direct Local Wi-Fi Connected (Zero-QR)', true);
+        return dlUrl;
+      }
+    } catch (e) {}
+    return null;
+  }
+
   async function handleFiles(fileList) {
     if (!fileList || !fileList.length) return;
     const titleEl = document.getElementById('drop-title');
+    const manualIp = (document.getElementById('ip-input').value || '').trim();
+    if (manualIp && manualIp !== '127.0.0.1') phoneLanIp = manualIp;
+
     for (const file of fileList) {
       titleEl.innerText = '⏫ Sending ' + file.name + '...';
-      if (lanReachable && phoneLanIp) {
+
+      // 1. Always attempt direct Local Wi-Fi / Hotspot HTTP upload first (unlimited size, full speed)
+      let lanUrl = await tryDirectLanFileUpload(phoneLanIp, file);
+      if (!lanUrl) {
+        const discovered = await autoDiscoverPhoneWithoutQr();
+        if (discovered && phoneLanIp) {
+          lanUrl = await tryDirectLanFileUpload(phoneLanIp, file);
+        }
+      }
+      if (lanUrl) {
+        isDuplicateContent('Laptop Dock', 'Shared a file: ' + lanUrl);
+        appendFileCard('Me (Direct Wi-Fi)', file.name, lanUrl, formatFileBytes(file.size), true);
+        continue;
+      }
+
+      // 2. Cross-network fallback via Cloud PIN Bridge binary file PUT (never creates attachment.json)
+      if (file.size <= 15 * 1024 * 1024) {
         try {
-          const fd = new FormData();
-          fd.append('sender', 'Laptop Dock');
-          fd.append('file', file, file.name);
-          const res = await fetch('http://' + phoneLanIp + ':8080/upload', { method: 'POST', body: fd });
-          if (res.ok) {
-            appendMsg('Me (Direct LAN)', '📂 Sent file to phone: ' + file.name, true);
+          const safeFileName = file.name.replace(/[^\x20-\x7E]/g, '_');
+          const putRes = await fetch(RELAY_BASE + '/airchat_room_' + currentPin, {
+            method: 'PUT',
+            headers: {
+              'Filename': safeFileName,
+              'Title': 'AirChat File Drop: ' + safeFileName
+            },
+            body: file
+          });
+          if (putRes.ok) {
+            const meta = await putRes.json().catch(() => null);
+            if (meta && meta.id) seenIds.add(meta.id);
+            const remoteUrl = (meta && meta.attachment && meta.attachment.url) ? meta.attachment.url : URL.createObjectURL(file);
+            appendFileCard('Me (PIN Bridge)', file.name, remoteUrl, formatFileBytes(file.size), true);
             continue;
           }
         } catch (e) {}
       }
-      if (file.size <= 225000) {
-        const reader = new FileReader();
-        reader.onload = async () => {
-          const id = 'drop_' + Date.now();
-          seenIds.add(id);
-          await fetch(RELAY_BASE + '/airchat_room_' + currentPin, {
-            method: 'POST',
-            body: JSON.stringify({
-              id: id,
-              type: 'quick_file_drop',
-              senderId: 'laptop_dock',
-              senderName: 'Laptop Dock',
-              fileName: file.name,
-              fileBase64: reader.result,
-              ts: Date.now()
-            })
-          });
-          appendMsg('Me (PIN Bridge)', '📂 Sent file via PIN Bridge: ' + file.name, true);
-        };
-        reader.readAsDataURL(file);
-      } else {
-        appendMsg('System', '⚠️ Connect to the same Wi-Fi/Hotspot as your phone for large files (>220 KB).', false);
-      }
+
+      appendMsg('System', '⚠️ Could not reach phone at ' + (phoneLanIp || 'LAN IP') + ':8080. Check that AirChat is open on your phone.', false);
     }
     titleEl.innerText = '✅ Sent! Drag & Drop More Files Here';
     setTimeout(() => { titleEl.innerText = '📂 Drag & Drop Files / Screenshots Here'; }, 2500);
@@ -668,10 +960,12 @@ object PocketCdnPacks {
   });
 
   function copyCurrentClipInput() {
-    const val = document.getElementById('clip-text').value;
+    const inp = document.getElementById('clip-text');
+    const val = inp.value;
     if (!val) return;
+    inp.select();
     if (navigator.clipboard) navigator.clipboard.writeText(val).catch(()=>{});
-    appendMsg('Clipboard', '📄 Copied to laptop clipboard', true);
+    flashClipStatus('✅ Copied!');
   }
 
   async function pushClipboardToPhone() {
@@ -680,13 +974,14 @@ object PocketCdnPacks {
       try { val = (await navigator.clipboard.readText()).trim(); document.getElementById('clip-text').value = val; } catch(e){}
     }
     if (!val) return;
-    if (lanReachable && phoneLanIp) {
+    if (phoneLanIp && phoneLanIp !== '127.0.0.1') {
       try {
-        await fetch('http://' + phoneLanIp + ':8080/api/clipboard', {
+        const res = await fetch('http://' + phoneLanIp + ':8080/api/clipboard', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: val, sender: 'Laptop Dock' })
         });
+        if (res.ok && !lanReachable) setStatus('Direct Local Wi-Fi Connected (Zero-QR)', true);
       } catch(e){}
     }
     const id = 'clip_' + Date.now();
@@ -695,24 +990,28 @@ object PocketCdnPacks {
       method: 'POST',
       body: JSON.stringify({ id: id, type: 'clipboard_sync', senderId: 'laptop_dock', senderName: 'Laptop Dock', text: val, ts: Date.now() })
     }).catch(()=>{});
-    appendMsg('Clipboard', '📋 Beamed to phone: ' + val.slice(0, 80), true);
+    flashClipStatus('✅ Sent to Phone!');
   }
 
   async function pullPhoneClipboard(verbose) {
-    if (lanReachable && phoneLanIp) {
-      try {
-        const res = await fetch('http://' + phoneLanIp + ':8080/api/clipboard');
-        const data = await res.json();
-        if (data.text && (verbose || data.timestamp > lastPhoneClipTimestamp)) {
-          lastPhoneClipTimestamp = data.timestamp || Date.now();
-          document.getElementById('clip-text').value = data.text;
-          if (verbose && navigator.clipboard) navigator.clipboard.writeText(data.text).catch(()=>{});
-          appendMsg('Clipboard', '📥 Synced from phone: ' + data.text.slice(0, 80), false);
-          return;
+    if (!phoneLanIp || phoneLanIp === '127.0.0.1') return;
+    try {
+      const res = await fetch('http://' + phoneLanIp + ':8080/api/clipboard');
+      if (!res.ok) return;
+      if (!lanReachable) {
+        setStatus('Direct Local Wi-Fi Connected (Zero-QR)', true);
+        connectLanWebSocket(phoneLanIp);
+      }
+      const data = await res.json();
+      if (data.text && (verbose || data.timestamp > lastPhoneClipTimestamp)) {
+        lastPhoneClipTimestamp = data.timestamp || Date.now();
+        const clipInput = document.getElementById('clip-text');
+        if (document.activeElement !== clipInput || !clipInput.value) {
+          clipInput.value = data.text;
         }
-      } catch(e){}
-    }
-    if (verbose) appendMsg('Clipboard', 'No new clipboard text on phone yet.', false);
+        flashClipStatus('📥 Synced from Phone');
+      }
+    } catch(e){}
   }
 
   // =========================================================================
@@ -830,14 +1129,37 @@ object PocketCdnPacks {
 
   async function sendDockChat() {
     const inp = document.getElementById('chat-input');
-    const text = inp.value.trim();
-    if (!text) return;
+    const rawVal = inp.value.trim();
+    if (!rawVal && activeStickyCmd !== '/weather') return;
     inp.value = '';
+    const text = (activeStickyCmd && !rawVal.startsWith('/'))
+      ? (rawVal ? (activeStickyCmd + ' ' + rawVal) : activeStickyCmd)
+      : rawVal;
+
+    isDuplicateContent('Laptop Dock', text);
     appendMsg('Me', text, true);
+
+    // 1. Try LAN WebSocket if open
     if (lanWs && lanWs.readyState === 1) {
       lanWs.send(JSON.stringify({ sender: 'Laptop Dock', message: text }));
       return;
     }
+    // 2. Try direct LAN HTTP /api/send if phoneLanIp is set
+    if (phoneLanIp && phoneLanIp !== '127.0.0.1') {
+      try {
+        const res = await fetch('http://' + phoneLanIp + ':8080/api/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sender: 'Laptop Dock', message: text })
+        });
+        if (res.ok) {
+          setStatus('Direct Local Wi-Fi Connected (Zero-QR)', true);
+          connectLanWebSocket(phoneLanIp);
+          return;
+        }
+      } catch (e) {}
+    }
+    // 3. Fallback to 6-Digit PIN Cloud Bridge
     const id = 'chat_' + Date.now();
     seenIds.add(id);
     fetch(RELAY_BASE + '/airchat_room_' + currentPin, {
@@ -853,7 +1175,11 @@ object PocketCdnPacks {
   function downloadStandaloneApp() {
     document.getElementById('pin-input').setAttribute('value', currentPin);
     document.getElementById('ip-input').setAttribute('value', phoneLanIp);
+    const msgBox = document.getElementById('messages');
+    const savedChatHtml = msgBox.innerHTML;
+    msgBox.innerHTML = '';
     const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+    msgBox.innerHTML = savedChatHtml;
     const blob = new Blob([html], { type: 'text/html' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -862,7 +1188,8 @@ object PocketCdnPacks {
   }
 
   // Initial Zero-QR auto-discovery on startup
-  if (location.hostname && location.hostname !== 'localhost' && !location.protocol.startsWith('file')) {
+  document.getElementById('messages').innerHTML = '';
+  if (location.hostname && location.hostname !== 'localhost' && !location.protocol.startsWith('file') && !location.protocol.startsWith('content')) {
     phoneLanIp = location.hostname;
     document.getElementById('ip-input').value = phoneLanIp;
   }

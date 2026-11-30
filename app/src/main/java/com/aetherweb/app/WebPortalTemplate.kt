@@ -1859,41 +1859,60 @@ object WebPortalTemplate {
                 `;
                 div.appendChild(toolCard);
             } else {
-                const words = text.split(' ');
+                const displayBody = text.startsWith('Shared a file: ') ? text.substring('Shared a file: '.length).trim() : text;
+                const words = displayBody.split(' ');
                 for (let w of words) {
                     if (w.startsWith('http://') || w.startsWith('https://')) {
-                        const isImg = w.toLowerCase().match(/\.(jpg|jpeg|png|gif|webp)$/i) || w.includes("/files/web_shared_") || w.includes("mesh_cache");
-                        const isAudio = w.match(/\.(m4a|mp3|wav|ogg|opus|aac|webm)$/i) || w.includes("web_audio_") || w.includes("/audio_") || w.includes("voice_");
+                        const rawSeg = w.split('?')[0].substring(w.lastIndexOf('/') + 1) || 'shared_file';
+                        let cleanName = rawSeg;
+                        try { cleanName = decodeURIComponent(rawSeg); } catch(e) {}
+                        const dotIdx = cleanName.lastIndexOf('.');
+                        const ext = (dotIdx > 0 && dotIdx < cleanName.length - 1) ? cleanName.substring(dotIdx + 1).toUpperCase().slice(0, 5) : 'FILE';
+                        const isImg = /\.(jpg|jpeg|png|gif|webp|bmp|svg)$/i.test(cleanName);
+                        const isAudio = /\.(m4a|mp3|wav|ogg|opus|aac|webm)$/i.test(cleanName) || w.includes("web_audio_") || w.includes("/audio_") || w.includes("voice_");
+                        const dlUrl = (w.includes('/files/') && !w.includes('download=true'))
+                            ? (w + (w.includes('?') ? '&' : '?') + 'download=true')
+                            : w;
+
                         if (isImg) {
                             const img = document.createElement('img');
                             img.src = w;
-                            img.style.maxWidth = '100%';
-                            img.style.borderRadius = '6px';
-                            img.style.marginTop = '4px';
-                            img.style.display = 'block';
+                            img.style.cssText = 'max-width:100%;max-height:220px;border-radius:8px;margin-top:4px;display:block;cursor:pointer;';
+                            img.onclick = () => window.open(w, '_blank');
                             div.appendChild(img);
+                            const dlLink = document.createElement('a');
+                            dlLink.href = dlUrl;
+                            dlLink.download = cleanName;
+                            dlLink.target = '_blank';
+                            dlLink.innerText = '⬇️ Download ' + cleanName;
+                            dlLink.style.cssText = 'display:inline-block;margin-top:6px;background:#00a884;color:#fff;padding:5px 10px;border-radius:7px;font-size:11px;font-weight:bold;text-decoration:none;';
+                            div.appendChild(dlLink);
                         } else if (isAudio) {
                             const audio = document.createElement('audio');
                             audio.controls = true;
                             audio.src = w;
-                            audio.style.maxWidth = '250px';
-                            audio.style.height = '36px';
-                            audio.style.marginTop = '4px';
-                            audio.style.display = 'block';
+                            audio.style.cssText = 'max-width:250px;height:36px;margin-top:4px;display:block;';
                             div.appendChild(audio);
                             if (typeof registerWalkieTransmission === 'function') {
                                 registerWalkieTransmission(sender || 'Mesh Peer', w, isMe);
                             }
                         } else {
-                            const a = document.createElement('a');
-                            a.href = w;
-                            a.target = '_blank';
-                            a.innerText = '📎 ' + (w.substring(w.lastIndexOf('/') + 1) || 'File');
-                            a.style.color = isMe ? '#e9edef' : '#25d366';
-                            a.style.textDecoration = 'underline';
-                            a.style.display = 'inline-block';
-                            a.style.marginTop = '4px';
-                            div.appendChild(a);
+                            const card = document.createElement('div');
+                            card.style.cssText = 'background:rgba(11,20,26,0.55);border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:9px 11px;margin-top:4px;min-width:210px;';
+                            const safeName = cleanName.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+                            card.innerHTML =
+                                '<div style="display:flex;align-items:center;gap:9px;margin-bottom:7px;">' +
+                                  '<div style="width:36px;height:36px;border-radius:8px;background:rgba(37,211,102,0.18);border:1px solid #25d366;color:#25d366;font-weight:800;font-size:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">' + ext + '</div>' +
+                                  '<div style="flex:1;overflow:hidden;">' +
+                                    '<div style="font-weight:700;font-size:12.5px;color:#e9edef;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + safeName + '">' + safeName + '</div>' +
+                                    '<div style="font-size:10px;color:#8696a0;">' + ext + ' Attachment</div>' +
+                                  '</div>' +
+                                '</div>' +
+                                '<div style="display:flex;gap:6px;">' +
+                                  '<a href="' + dlUrl + '" download="' + safeName + '" target="_blank" style="flex:1;background:#00a884;color:#fff;text-decoration:none;text-align:center;padding:6px 10px;border-radius:7px;font-size:11px;font-weight:700;">⬇️ Download File</a>' +
+                                  '<a href="' + w + '" target="_blank" style="background:#202c33;color:#e9edef;border:1px solid #2a3942;text-decoration:none;text-align:center;padding:6px 10px;border-radius:7px;font-size:11px;font-weight:700;">↗️ Open</a>' +
+                                '</div>';
+                            div.appendChild(card);
                         }
                         div.appendChild(document.createTextNode(' '));
                     } else {

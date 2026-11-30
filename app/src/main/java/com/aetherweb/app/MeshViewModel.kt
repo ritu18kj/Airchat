@@ -985,8 +985,11 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         withContext(Dispatchers.Main) {
             MeshNetworkManager.webServerManager?.startServer()
         }
-        
-        val ip = NetworkUtils.getLocalIpAddress()
+
+        val senderName = MeshNetworkManager._uiState.value.localUserName.ifBlank { android.os.Build.MODEL }
+        LifelineManager.publishFileToCloudBridgeIfActive(getApplication(), finalFile, senderName)
+
+        val ip = NetworkUtils.getWifiIp() ?: NetworkUtils.getLocalIpAddress()
         "http://$ip:8080/files/${android.net.Uri.encode(finalFile.name)}"
     }
 

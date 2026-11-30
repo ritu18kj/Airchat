@@ -29,7 +29,7 @@ import kotlin.math.ln
  */
 object MicroPacketAiCodec {
 
-    private const val PREFS_NAME = "airchat_simhash_ai_cache_v2"
+    private const val PREFS_NAME = "airchat_simhash_ai_cache_v3"
     private const val KEY_ENTRIES = "lsh_entries"
     private const val MAX_CACHE_ENTRIES = 80
 
@@ -385,7 +385,8 @@ object MicroPacketAiCodec {
 
         for (entry in memoryCache) {
             if (entry.question.equals(qTrim, ignoreCase = true)) {
-                return entry.decodeAnswer().takeIf { it.isNotBlank() }
+                val decoded = entry.decodeAnswer()
+                if (decoded.isNotBlank() && !isUnhelpfulErrorResponse(decoded)) return decoded
             }
             if (sharesLshBandOrClose(qHash, entry.simHash)) {
                 val overlap = qTokens.intersect(entry.tokens).size
@@ -393,11 +394,18 @@ object MicroPacketAiCodec {
                 val jaccard = overlap.toDouble() / union.toDouble()
                 val dist = hammingDistance64(qHash, entry.simHash)
                 if ((dist <= 6 && jaccard >= 0.68) || jaccard >= 0.82) {
-                    return entry.decodeAnswer().takeIf { it.isNotBlank() }
+                    val decoded = entry.decodeAnswer()
+                    if (decoded.isNotBlank() && !isUnhelpfulErrorResponse(decoded)) return decoded
                 }
             }
         }
         return null
+    }
+
+    private fun isUnhelpfulErrorResponse(text: String): Boolean {
+        return text.contains("No Wikipedia article found", ignoreCase = true) ||
+            text.contains("No summary available", ignoreCase = true) ||
+            text.contains("Could not reach", ignoreCase = true)
     }
 
     @Synchronized
@@ -405,7 +413,7 @@ object MicroPacketAiCodec {
         ensureLoaded(context)
         val qTrim = question.trim()
         val aTrim = answer.trim()
-        if (qTrim.isEmpty() || aTrim.isEmpty()) return
+        if (qTrim.isEmpty() || aTrim.isEmpty() || isUnhelpfulErrorResponse(aTrim)) return
         val tokens = extractContentTokens(qTrim).toSet()
         if (tokens.isEmpty()) return
         val hash = computeSimHash64(qTrim)

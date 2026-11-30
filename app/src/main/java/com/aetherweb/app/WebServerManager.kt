@@ -436,6 +436,7 @@ class WebServerManager(
                         call.response.header("Access-Control-Allow-Origin", "*")
                         call.response.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
                         call.response.header("Access-Control-Allow-Headers", "*")
+                        call.response.header("Access-Control-Allow-Private-Network", "true")
                         call.respond(io.ktor.http.HttpStatusCode.OK)
                     }
                     // Captive Portal Auto-Popup Routes for iPhone (Apple CNA), Android, Windows & Chrome
@@ -793,6 +794,7 @@ class WebServerManager(
                                     val rangeHeader = call.request.headers["Range"]
 
                                     call.response.header("Access-Control-Allow-Origin", "*")
+                                    call.response.header("Access-Control-Allow-Private-Network", "true")
                                     call.response.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD")
                                     call.response.header("Access-Control-Allow-Headers", "*")
                                     call.response.header("Accept-Ranges", "bytes")
@@ -875,8 +877,17 @@ class WebServerManager(
                                         else if (ct.contains("image/")) ".jpg" 
                                         else "" 
                                     }
-                                    fileName = if (isAudio) "web_audio_${System.currentTimeMillis()}$ext"
-                                               else "web_shared_${System.currentTimeMillis()}$ext"
+                                    val cleanOrig = MeshStorageManager.sanitizeFileName(originalName)
+                                        .replace(Regex("[^a-zA-Z0-9._()\\- ]"), "_")
+                                        .trim()
+                                    fileName = when {
+                                        isAudio && (cleanOrig.isBlank() || cleanOrig == "unknown" || cleanOrig == "blob" || cleanOrig.startsWith("audio.")) ->
+                                            "web_audio_${System.currentTimeMillis()}$ext"
+                                        cleanOrig.isNotBlank() && cleanOrig != "unknown" && cleanOrig != "blob" ->
+                                            if (cleanOrig.contains(".")) cleanOrig else "$cleanOrig$ext"
+                                        else ->
+                                            "shared_${System.currentTimeMillis()}$ext"
+                                    }
                                     savedFile = withContext(Dispatchers.IO) {
                                         part.streamProvider().use { its ->
                                             MeshStorageManager.saveStreamToCache(this@WebServerManager.context, fileName, its)
@@ -886,10 +897,11 @@ class WebServerManager(
                                 part.dispose()
                             }
                             if (fileName.isNotEmpty() && savedFile != null) {
-                                val downloadUrl = "http://${NetworkUtils.getLocalIpAddress()}:8080/files/${android.net.Uri.encode(fileName)}"
+                                val activeIp = NetworkUtils.getWifiIp() ?: NetworkUtils.getLocalIpAddress()
+                                val downloadUrl = "http://$activeIp:8080/files/${android.net.Uri.encode(fileName)}"
                                 val msg = "Shared a file: $downloadUrl"
                                 onMessageReceived(msg, uploadSender)
-                                call.respondText("OK", io.ktor.http.ContentType.Text.Plain, io.ktor.http.HttpStatusCode.OK)
+                                call.respondText(downloadUrl, io.ktor.http.ContentType.Text.Plain, io.ktor.http.HttpStatusCode.OK)
                             } else {
                                 call.respondText("Empty", io.ktor.http.ContentType.Text.Plain, io.ktor.http.HttpStatusCode.BadRequest)
                             }
@@ -1335,6 +1347,8 @@ class WebServerManager(
                     }
                     get("/api/history") {
                         try {
+                            call.response.header("Access-Control-Allow-Origin", "*")
+                            call.response.header("Access-Control-Allow-Private-Network", "true")
                             call.response.header("Cache-Control", "no-cache, no-store, must-revalidate")
                             call.response.header("Pragma", "no-cache")
                             call.response.header("Expires", "0")
@@ -1354,6 +1368,8 @@ class WebServerManager(
                     }
                     post("/api/send") {
                         try {
+                            call.response.header("Access-Control-Allow-Origin", "*")
+                            call.response.header("Access-Control-Allow-Private-Network", "true")
                             val text = call.receiveText()
                             val obj = org.json.JSONObject(text)
                             val sender: String

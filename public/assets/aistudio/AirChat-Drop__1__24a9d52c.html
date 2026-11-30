@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AirChat Drop • Zero-QR Desktop Bridge</title>
+<style>
+  :root { --bg: #0b141a; --card: #111b21; --panel: #202c33; --green: #00a884; --neon: #25d366; --blue: #38bdf8; --purple: #b388ff; --text: #e9edef; --muted: #8696a0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  .top-bar { background: var(--card); padding: 9px 12px; border-bottom: 1px solid #222e35; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .brand { font-weight: 800; font-size: 14px; color: var(--neon); display: flex; align-items: center; gap: 6px; }
+  .top-actions { display: flex; gap: 6px; }
+  .btn-icon { background: var(--panel); color: var(--text); border: 1px solid #2a3942; border-radius: 8px; padding: 5px 8px; font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: none; }
+  .btn-icon:hover { border-color: var(--neon); color: var(--neon); }
+  .status-strip { background: #132229; padding: 6px 12px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #1e333d; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; background: var(--neon); }
+  .pin-bar { background: var(--card); padding: 6px 12px; display: flex; gap: 6px; align-items: center; border-bottom: 1px solid #222e35; }
+  .pin-bar input { background: var(--panel); border: 1px solid #2a3942; color: var(--text); border-radius: 7px; padding: 5px 8px; font-size: 12px; font-family: monospace; }
+  .drop-zone { margin: 8px 12px 4px; border: 2px dashed var(--green); border-radius: 14px; background: rgba(0, 168, 132, 0.08); padding: 13px 12px; text-align: center; cursor: pointer; transition: 0.2s; }
+  .drop-zone.dragover { background: rgba(37, 211, 102, 0.22); border-color: var(--neon); transform: scale(1.01); }
+  .drop-title { font-weight: 800; font-size: 13px; color: var(--neon); margin-bottom: 2px; }
+  .drop-sub { font-size: 11px; color: var(--muted); }
+  .clip-card { margin: 4px 12px; background: var(--card); border: 1px solid #222e35; border-radius: 12px; padding: 7px 10px; }
+  .clip-row { display: flex; gap: 6px; margin-top: 5px; }
+  .clip-input { flex: 1; background: var(--panel); border: 1px solid #2a3942; color: var(--text); border-radius: 7px; padding: 5px 8px; font-size: 12px; }
+  .llm-card { margin: 4px 12px; background: #161326; border: 1px solid #2f2654; border-radius: 12px; padding: 7px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .btn-green { background: var(--green); color: #fff; border: none; border-radius: 7px; padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+  .chat-box { flex: 1; margin: 4px 12px 8px; background: var(--card); border: 1px solid #222e35; border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
+  .messages { flex: 1; padding: 10px; overflow-y: auto; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .msg { background: var(--panel); padding: 7px 10px; border-radius: 10px; max-width: 92%; word-break: break-word; line-height: 1.35; }
+  .msg.me { align-self: flex-end; background: #005c4b; }
+  .msg-sender { font-size: 10px; font-weight: 700; color: var(--blue); margin-bottom: 2px; }
+  .msg a { color: var(--neon); font-weight: 700; }
+  .chat-input-row { display: flex; padding: 8px; gap: 6px; background: var(--panel); border-top: 1px solid #2a3942; }
+  .chat-input-row input { flex: 1; background: var(--bg); border: 1px solid #2a3942; color: var(--text); border-radius: 8px; padding: 7px 10px; font-size: 12px; outline: none; }
+</style>
+</head>
+<body>
+  <div class="top-bar">
+    <div class="brand">⚡ AirChat Drop</div>
+    <div class="top-actions">
+      <button class="btn-icon" onclick="popOutLeftTile()" title="Dock narrow tile to left side of screen">📌 Left Tile</button>
+      <button class="btn-icon" onclick="downloadStandaloneApp()" title="Save standalone Desktop App HTML (Zero-QR auto-connect)">💾 Save Desktop App</button>
+    </div>
+  </div>
+
+  <div class="status-strip">
+    <div><span class="dot" id="status-dot" style="background: rgb(56, 189, 248);"></span><span id="status-label">Connected via 6-Digit PIN Bridge</span></div>
+    <span id="ip-badge" style="color:var(--blue);font-family:monospace;font-weight:700;">PIN 890726</span>
+  </div>
+
+  <div class="pin-bar">
+    <span style="font-size:11px;color:var(--muted);font-weight:700;">PIN:</span>
+    <input id="pin-input" value="890726" style="width:74px;" maxlength="10">
+    <input id="ip-input" value="192.168.1.101" placeholder="Phone LAN IP (Auto)" style="flex:1;">
+    <button class="btn-green" onclick="applyConnectionSettings()">Link</button>
+  </div>
+
+  <div class="drop-zone" id="drop-zone" onclick="document.getElementById('file-picker').click()">
+    <input type="file" id="file-picker" style="display:none" multiple="" onchange="handleFiles(this.files)">
+    <div class="drop-title" id="drop-title">📂 Drag &amp; Drop Files / Screenshots Here</div>
+    <div class="drop-sub">Original quality • Instant Local Wi-Fi / Hotspot transfer</div>
+  </div>
+
+  <div class="clip-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span style="font-size:11px;font-weight:700;color:var(--blue);">📋 2-Way Live Clipboard (Auto-Sync)</span>
+      <div style="display:flex;gap:4px;">
+        <button class="btn-icon" onclick="copyCurrentClipInput()">📄 Copy</button>
+        <button class="btn-icon" onclick="pullPhoneClipboard(true)">📥 Pull</button>
+      </div>
+    </div>
+    <div class="clip-row">
+      <input class="clip-input" id="clip-text" placeholder="Type or paste text/code/OTP to beam to phone..." onkeydown="if(event.key==='Enter')pushClipboardToPhone()">
+      <button class="btn-green" onclick="pushClipboardToPhone()">Beam</button>
+    </div>
+  </div>
+
+  <div class="llm-card">
+    <div style="display:flex;flex-direction:column;gap:1px;">
+      <span style="font-size:11px;font-weight:800;color:var(--purple);">🧠 Offline Local AI Worker (Ollama / LM Studio)</span>
+      <span id="llm-status" style="font-size:10px;color:var(--muted);">Share laptop Q4 LLM with offline mesh phones (0% internet)</span>
+    </div>
+    <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:11px;font-weight:700;color:var(--text);">
+      <input type="checkbox" id="llm-toggle" onchange="toggleLocalLlmBridge(this.checked)">
+      Active
+    </label>
+  </div>
+
+  <div class="chat-box">
+    <div class="messages" id="messages"><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795952763594","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795952763599","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795952810561","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795952810559","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795952821768","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795952821770","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"chat_1795954217391","senderId":"laptop_dock","senderName":"Laptop Dock 🌐","sender":"Laptop Dock 🌐","message":"hi","text":"hi","ts":1795954217392}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"chat_1795954272488","senderId":"laptop_dock","senderName":"Laptop Dock 🌐","sender":"Laptop Dock 🌐","message":"hiii","text":"hiii","ts":1795954272488}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954304861","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954304863","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954417957","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954417959","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"chat_1795954449714","senderId":"laptop_dock","senderName":"Laptop Dock 🌐","sender":"Laptop Dock 🌐","message":"hi","text":"hi","ts":1795954449714}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"b9720af4-e0e2-4817-b9cc-b1128e5c0336","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:BVTneJz1\/Myh9DBDHDN68LmcBd9QpBNd\/u9KT1Kc8UhGhDBsBq8pwGLAMD1FFLUp\/eSUPKqCnZCrH8fV9Aw=","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954737039}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954754788","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954754791","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"id_d35b106e9f85637d_359190950","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:AK8qopD+ZHEyrjZsItZWX47PChx1T9\/LoHK\/erAMeQGMrV0D1rn\/efVVt2RLSTuRarppsRZG6FKEGgTfub+DDyK9CJgzR4KQ0Tj3ktcKeMKwOSVnHabmvTSLoi5G3gIJ8i2Cx8zL0PT4OpwVzun834ELkDKj5+nfyg==","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954754990}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954756664","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954756667","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"id_d35b106e9f85637d_359190951","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:HvRqHh20abIgBJS+svIoqaUy2QOYoYJg5nci0oI2ksEuA2Box\/hfaDDqknDMEZTkB+TloJgnKPvZa5EumRxjM+uxjUeHEEzJ7O5rLQmhCUyuvmS1KjsVHMFyC8RPEKc4PsbdXn9j91d8wGN7+FUA0zgcv2vfvuK72A==","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954756887}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"775f8248-0f60-4572-be8e-de4c26024510","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:aVBNmEXqpb1tRGSCvbny\/SOvkTGVwSL3+py2roZVqyc8RQQiNpDp6gs\/ZCb1LVtxQsC9eueRsXQ0QnUlEOU=","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954767516}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954776092","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"disc_1795954776095","type":"dock_discover","senderId":"laptop_dock","senderName":"Laptop Dock"}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"id_d35b106e9f85637d_359190955","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:bw9tTevCRP\/k4jV8SxUcsxUtMEcUUFS3GIrEjYeZhdBKLo+2m+PVwxYTH4pwVLiSayhKUSMzDC9sEap+SKvUVcOt3yj0QSTLvueDACzr7rpHs92U2GwDv4OionkYHkBsaviRsMH6xSuyCCSscJWDlwciUfiPHYCCbw==","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954776299}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"1cf7afe8-f4be-45ce-ab50-4ff59f354807","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:toojW9TJ17FIomOfLBtv2wAgPESkCKBzcKZv61n4fnQ9k709YOFdvAV4NiRIVzAyLDmsz\/ET9j1Hz+\/K9nkQXtfwNr9X8qQXxUSkIaSBh8N5nIqwrXkOj0z5jQ0LGmCn+pXcw9IUgY05mpuUAx9L4ToAFp+daQ35GOkrVFLbhaUzCuGv0Wiz38BuazOwJNalu+q4g5g12Oa3TcGCD+4rSdlJkpaUBtWZekGB4wVOnNqbX5xxkEy\/5A8epHybHWE=","localLanIp":"192.168.1.101","localPort":8080,"message":"gggg","text":"gggg","ts":1795954783923}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"75cde462-a328-422b-9b6b-0a0e648efdb6","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","message":"gggg","text":"gggg","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954783918}</div></div><div class="msg me"><div class="msg-sender">Me</div><div>karan</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"chat_1795954797646","senderId":"laptop_dock","senderName":"Laptop Dock 🌐","sender":"Laptop Dock 🌐","message":"karan","text":"karan","ts":1795954797646}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"11dfb4fc-96f0-461e-91e9-56eb0ce1f951","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:w2K\/fo6d0pqTPvFS8nEZUaKIBbiFHEZBTFwVUqBzYhSPNhEXQSeGWwnJWMgH5lMGofNCm0+v7rVpPYPfTEA=","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954797181}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"672edbcd-adca-4762-94da-4a06e6be3b17","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:CT31P\/HEseOYuhtmZPQRsk0H\/PFsHpXNjFbKzJYfYZQr2JegBKdE9b3rMVlgIUhk4JFxEU+PcowXcesdrU56zl19Zv0JxEF3EgRb6\/ObA9fhmIBKaFPm3cGYCQDWH9S4L\/m8dbq9bg\/o5D0Cr24s7FX1z2qjpkwuwbXHd2FarYEnXtRmbefnTbj4MBHaxiVTLaUtHDrQ8+eOi7eHaOb3ROVtwJn3Ikiic\/tKzJwXLUY=","localLanIp":"192.168.1.101","localPort":8080,"message":"karan","text":"karan","ts":1795954797880}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"id_d35b106e9f85637d_359190959","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:vjR3OesVl5+BsaITBHlkKG+UxukQCx7FmF7aEuxwb6X2R18+TnduO96lMC3RLCHYFFrz38i7CIJ3lvEEDqk7ZeX+7aZnAI2U0POxpOO2PuSDXv1Jewm1G7u95CZkD7Xl4ToFbbyHP7N5IfZl0phTfjVsDRY27CYsDA==","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954797872}</div></div><div class="msg"><div class="msg-sender">System</div><div>⚠️ Connect to the same Wi-Fi/Hotspot as your phone for large files (&gt;220 KB).</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"aada9e1a-0253-4525-bc91-2ab82839e9da","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:e8\/\/0kwGk5rHmF2AfCjJq9P0WU1PQswubCGHdz8iN7qEZCwUSlhnqD2KTyz9RHC3TzKpK8WE+3WYKOfnQZ0=","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954827194}</div></div><div class="msg me"><div class="msg-sender">Me (PIN Bridge)</div><div>📂 Sent file via PIN Bridge: AirChat-Drop.html</div></div><div class="msg"><div class="msg-sender">Phone</div><div>You received a file: attachment.json</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"edd7dc6e-60c8-480a-b19e-b437ebba76c2","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:9NoDcLpSfoN6bl8DMISeDopHMN5qXYK3uW3frORCZS7MhFLgp7t46+pcmtkQ7AEQQoVaBB90lEEyltRW8FwjKsHpjmmYbUb0nxTcDkshfTc1oZw7Q+gb3EXGPqx8bB\/4rIrRYdmkMWubuGjdglIpstIJrxCjraLo9wen7NLQqcKvKhtu2YaG9oH+4HoqOvq3Nn07nGR+32GYMkVBO83aUu1ukcH20LyjKOSQxHHVyDV2b7ePkw1s7fpCaj\/baTvD3q+GxUNaB0DP8Kvouw==","localLanIp":"192.168.1.101","localPort":8080,"message":"You received a file: attachment.json","text":"You received a file: attachment.json","ts":1795954854647}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"a1e85739-ca7f-4e41-9816-95e3867760e1","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:4xTiZk+Nk0faTW4RMX6yjqi9U7qfvJn\/hHUw+lFMZ3FdLSU\/dTp9Yufe+tFcKzMODdYQkTB1XR8ameaamd0=","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954857190}</div></div><div class="msg"><div class="msg-sender">Phone</div><div>{"id":"a52e108c-a49c-47c0-b0a2-5448c49bdb22","senderId":"d35b106e9f85637d","nodeId":"d35b106e9f85637d","senderName":"SM-M066B","sender":"SM-M066B","meshPacketJson":"E2E1:U4\/L3uk7q348ZdcNT\/d8R0F7ByhqGhByMYJ1JofQrqAuxuAzwHha3+NSZce9563mRPvLTMa7YlN\/FJfT8\/U=","localLanIp":"192.168.1.101","localPort":8080,"ts":1795954887210}</div></div></div>
+    <div class="chat-input-row">
+      <input id="chat-input" placeholder="Message phone or /ask AI..." onkeydown="if(event.key==='Enter')sendDockChat()">
+      <button class="btn-green" onclick="sendDockChat()">Send</button>
+    </div>
+  </div>
+
+<script>
+  const RELAY_BASE = "https://ntfy.sh";
+  let currentPin = localStorage.getItem('airchat_dock_pin') || "890726";
+  let phoneLanIp = localStorage.getItem('airchat_dock_ip') || "192.168.1.101";
+  let lanReachable = false;
+  let lanWs = null;
+  let cloudEs = null;
+  let seenIds = new Set();
+  let lastPhoneClipTimestamp = 0;
+
+  // Local-LLM Worker State (Ollama :11434 / LM Studio :1234)
+  let localLlmEnabled = false;
+  let localLlmTimer = null;
+  let localLlmModel = "qwen2.5:3b";
+  let localLlmEndpoint = "http://127.0.0.1:11434";
+  let localLlmType = "ollama";
+  let localLlmBusy = false;
+
+  document.getElementById('pin-input').value = currentPin;
+  document.getElementById('ip-input').value = phoneLanIp;
+
+  function setStatus(text, isLan) {
+    lanReachable = isLan;
+    document.getElementById('status-label').innerText = text;
+    document.getElementById('status-dot').style.background = isLan ? '#25d366' : '#38bdf8';
+    document.getElementById('ip-badge').innerText = isLan ? (phoneLanIp + ':8080 (LAN)') : ('PIN ' + currentPin);
+  }
+
+  function appendMsg(sender, text, isMe) {
+    const box = document.getElementById('messages');
+    const div = document.createElement('div');
+    div.className = 'msg' + (isMe ? ' me' : '');
+    let htmlText = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    htmlText = htmlText.replace(/(https?:\/\/[^\s]+)/g, '<a href="$1" target="_blank">📥 Open / Download File</a>');
+    div.innerHTML = '<div class="msg-sender">' + sender + '</div><div>' + htmlText + '</div>';
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function probeSingleIp(candidateIp, timeoutMs) {
+    if (!candidateIp || candidateIp === '127.0.0.1') throw new Error('skip');
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs || 1500);
+    try {
+      const res = await fetch('http://' + candidateIp + ':8080/api/clipboard', { signal: ctrl.signal });
+      clearTimeout(t);
+      if (res.ok) {
+        const data = await res.json();
+        return { ip: candidateIp, data: data };
+      }
+    } catch (e) {
+      clearTimeout(t);
+    }
+    throw new Error('unreachable');
+  }
+
+  function lockOntoPhoneLan(ip, clipData) {
+    phoneLanIp = ip;
+    localStorage.setItem('airchat_dock_ip', phoneLanIp);
+    document.getElementById('ip-input').value = phoneLanIp;
+    if (clipData && clipData.roomPin) {
+      currentPin = clipData.roomPin;
+      localStorage.setItem('airchat_dock_pin', currentPin);
+      document.getElementById('pin-input').value = currentPin;
+    }
+    if (clipData && clipData.text && clipData.timestamp > lastPhoneClipTimestamp) {
+      lastPhoneClipTimestamp = clipData.timestamp;
+      document.getElementById('clip-text').value = clipData.text;
+    }
+    setStatus('Direct Local Wi-Fi Connected (Zero-QR)', true);
+    connectLanWebSocket(phoneLanIp);
+  }
+
+  /**
+   * Zero-QR Parallel Auto-Discovery Race:
+   * Probes saved LAN IP, Android Hotspot gateways (192.168.43.1 / 192.168.49.1),
+   * and adjacent DHCP subnet neighbors simultaneously in <1.5 seconds.
+   */
+  async function autoDiscoverPhoneWithoutQr() {
+    const candidates = new Set();
+    if (phoneLanIp && phoneLanIp !== '127.0.0.1') candidates.add(phoneLanIp);
+    candidates.add('192.168.43.1');
+    candidates.add('192.168.49.1');
+
+    if (phoneLanIp && phoneLanIp.split('.').length === 4) {
+      const parts = phoneLanIp.split('.');
+      const prefix = parts[0] + '.' + parts[1] + '.' + parts[2] + '.';
+      const last = parseInt(parts[3], 10);
+      if (!isNaN(last)) {
+        for (let d = -4; d <= 4; d++) {
+          const oct = last + d;
+          if (oct > 1 && oct < 255) candidates.add(prefix + oct);
+        }
+      }
+    }
+
+    const checks = Array.from(candidates).map(ip => probeSingleIp(ip, 1600));
+    try {
+      const winner = await Promise.any(checks);
+      if (winner && winner.ip) {
+        lockOntoPhoneLan(winner.ip, winner.data);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function connectLanWebSocket(ip) {
+    try {
+      if (lanWs) { try { lanWs.close(); } catch(e){} }
+      lanWs = new WebSocket('ws://' + ip + ':8080/ws?sender=LaptopDock');
+      lanWs.onmessage = (e) => {
+        try {
+          const obj = JSON.parse(e.data);
+          if (obj.sender && obj.message) {
+            if (obj.sender === 'LaptopDock') return;
+            appendMsg(obj.sender, obj.message, false);
+          }
+        } catch (err) {}
+      };
+      lanWs.onclose = () => {
+        lanReachable = false;
+      };
+    } catch (e) {}
+  }
+
+  function connectCloudBridge(pin) {
+    if (cloudEs) { try { cloudEs.close(); } catch(e){} }
+    const topic = 'airchat_room_' + pin;
+    try {
+      cloudEs = new EventSource(RELAY_BASE + '/' + topic + '/sse?since=15m');
+      cloudEs.onopen = () => {
+        if (!lanReachable) setStatus('Connected via 6-Digit PIN Bridge', false);
+        fetch(RELAY_BASE + '/' + topic, {
+          method: 'POST',
+          body: JSON.stringify({ id: 'disc_' + Date.now(), type: 'dock_discover', senderId: 'laptop_dock', senderName: 'Laptop Dock' })
+        }).catch(()=>{});
+      };
+      cloudEs.onmessage = (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          const id = payload.id || '';
+          if (id && seenIds.has(id)) return;
+          if (id) seenIds.add(id);
+          if (payload.localLanIp && (payload.localLanIp !== phoneLanIp || !lanReachable)) {
+            probeSingleIp(payload.localLanIp, 1600).then(w => lockOntoPhoneLan(w.ip, w.data)).catch(()=>{});
+          }
+          if (payload.senderId === 'laptop_dock') return;
+          const text = payload.message || payload.text || '';
+          if (text) {
+            appendMsg(payload.senderName || payload.sender || 'Phone', text, false);
+          }
+        } catch (err) {}
+      };
+    } catch (e) {}
+  }
+
+  async function applyConnectionSettings() {
+    currentPin = document.getElementById('pin-input').value.trim() || "890726";
+    phoneLanIp = document.getElementById('ip-input').value.trim();
+    localStorage.setItem('airchat_dock_pin', currentPin);
+    if (phoneLanIp) localStorage.setItem('airchat_dock_ip', phoneLanIp);
+    const ok = await autoDiscoverPhoneWithoutQr();
+    if (!ok) setStatus('Searching via PIN ' + currentPin + '...', false);
+    connectCloudBridge(currentPin);
+  }
+
+  // Background 2-way clipboard watcher (auto-pulls new phone clipboard copies)
+  setInterval(() => {
+    if (lanReachable && phoneLanIp) {
+      pullPhoneClipboard(false);
+    }
+  }, 2800);
+
+  async function handleFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    const titleEl = document.getElementById('drop-title');
+    for (const file of fileList) {
+      titleEl.innerText = '⏫ Sending ' + file.name + '...';
+      if (lanReachable && phoneLanIp) {
+        try {
+          const fd = new FormData();
+          fd.append('sender', 'Laptop Dock');
+          fd.append('file', file, file.name);
+          const res = await fetch('http://' + phoneLanIp + ':8080/upload', { method: 'POST', body: fd });
+          if (res.ok) {
+            appendMsg('Me (Direct LAN)', '📂 Sent file to phone: ' + file.name, true);
+            continue;
+          }
+        } catch (e) {}
+      }
+      if (file.size <= 225000) {
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const id = 'drop_' + Date.now();
+          seenIds.add(id);
+          await fetch(RELAY_BASE + '/airchat_room_' + currentPin, {
+            method: 'POST',
+            body: JSON.stringify({
+              id: id,
+              type: 'quick_file_drop',
+              senderId: 'laptop_dock',
+              senderName: 'Laptop Dock',
+              fileName: file.name,
+              fileBase64: reader.result,
+              ts: Date.now()
+            })
+          });
+          appendMsg('Me (PIN Bridge)', '📂 Sent file via PIN Bridge: ' + file.name, true);
+        };
+        reader.readAsDataURL(file);
+      } else {
+        appendMsg('System', '⚠️ Connect to the same Wi-Fi/Hotspot as your phone for large files (>220 KB).', false);
+      }
+    }
+    titleEl.innerText = '✅ Sent! Drag & Drop More Files Here';
+    setTimeout(() => { titleEl.innerText = '📂 Drag & Drop Files / Screenshots Here'; }, 2500);
+  }
+
+  const dz = document.getElementById('drop-zone');
+  dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+  dz.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dz.classList.remove('dragover');
+    handleFiles(e.dataTransfer.files);
+  });
+
+  function copyCurrentClipInput() {
+    const val = document.getElementById('clip-text').value;
+    if (!val) return;
+    if (navigator.clipboard) navigator.clipboard.writeText(val).catch(()=>{});
+    appendMsg('Clipboard', '📄 Copied to laptop clipboard', true);
+  }
+
+  async function pushClipboardToPhone() {
+    let val = document.getElementById('clip-text').value.trim();
+    if (!val && navigator.clipboard) {
+      try { val = (await navigator.clipboard.readText()).trim(); document.getElementById('clip-text').value = val; } catch(e){}
+    }
+    if (!val) return;
+    if (lanReachable && phoneLanIp) {
+      try {
+        await fetch('http://' + phoneLanIp + ':8080/api/clipboard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: val, sender: 'Laptop Dock' })
+        });
+      } catch(e){}
+    }
+    const id = 'clip_' + Date.now();
+    seenIds.add(id);
+    fetch(RELAY_BASE + '/airchat_room_' + currentPin, {
+      method: 'POST',
+      body: JSON.stringify({ id: id, type: 'clipboard_sync', senderId: 'laptop_dock', senderName: 'Laptop Dock', text: val, ts: Date.now() })
+    }).catch(()=>{});
+    appendMsg('Clipboard', '📋 Beamed to phone: ' + val.slice(0, 80), true);
+  }
+
+  async function pullPhoneClipboard(verbose) {
+    if (lanReachable && phoneLanIp) {
+      try {
+        const res = await fetch('http://' + phoneLanIp + ':8080/api/clipboard');
+        const data = await res.json();
+        if (data.text && (verbose || data.timestamp > lastPhoneClipTimestamp)) {
+          lastPhoneClipTimestamp = data.timestamp || Date.now();
+          document.getElementById('clip-text').value = data.text;
+          if (verbose && navigator.clipboard) navigator.clipboard.writeText(data.text).catch(()=>{});
+          appendMsg('Clipboard', '📥 Synced from phone: ' + data.text.slice(0, 80), false);
+          return;
+        }
+      } catch(e){}
+    }
+    if (verbose) appendMsg('Clipboard', 'No new clipboard text on phone yet.', false);
+  }
+
+  // =========================================================================
+  // ZERO-INTERNET QUANTIZED LOCAL-LLM WORKER (Ollama :11434 / LM Studio :1234)
+  // =========================================================================
+  async function detectLocalLlmRuntime() {
+    // 1. Check Ollama (http://127.0.0.1:11434/api/tags)
+    try {
+      const res = await fetch('http://127.0.0.1:11434/api/tags');
+      if (res.ok) {
+        const data = await res.json();
+        const firstModel = (data.models && data.models[0] && data.models[0].name) ? data.models[0].name : 'qwen2.5:3b';
+        localLlmEndpoint = 'http://127.0.0.1:11434';
+        localLlmType = 'ollama';
+        localLlmModel = firstModel;
+        return true;
+      }
+    } catch (e) {}
+    // 2. Check LM Studio / OpenAI-compatible local server (http://127.0.0.1:1234/v1/models)
+    try {
+      const res = await fetch('http://127.0.0.1:1234/v1/models');
+      if (res.ok) {
+        const data = await res.json();
+        const firstModel = (data.data && data.data[0] && data.data[0].id) ? data.data[0].id : 'local-q4-llm';
+        localLlmEndpoint = 'http://127.0.0.1:1234';
+        localLlmType = 'openai';
+        localLlmModel = firstModel;
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function runLocalLlmInference(promptText) {
+    const sys = 'Terse telegraphic answer. Max 45 words. Direct facts or code only.';
+    if (localLlmType === 'ollama') {
+      const res = await fetch(localLlmEndpoint + '/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: localLlmModel,
+          prompt: sys + '\nQuestion: ' + promptText,
+          stream: false
+        })
+      });
+      const data = await res.json();
+      return (data.response || '').trim();
+    } else {
+      const res = await fetch(localLlmEndpoint + '/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: localLlmModel,
+          messages: [
+            { role: 'system', content: sys },
+            { role: 'user', content: promptText }
+          ],
+          max_tokens: 120
+        })
+      });
+      const data = await res.json();
+      return ((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '').trim();
+    }
+  }
+
+  async function toggleLocalLlmBridge(enabled) {
+    const statusEl = document.getElementById('llm-status');
+    localLlmEnabled = enabled;
+    if (localLlmTimer) { clearInterval(localLlmTimer); localLlmTimer = null; }
+    if (!enabled) {
+      statusEl.innerText = 'Offline Local AI Worker paused';
+      return;
+    }
+    statusEl.innerText = 'Checking localhost:11434 (Ollama) / :1234 (LM Studio)...';
+    const found = await detectLocalLlmRuntime();
+    if (!found) {
+      statusEl.innerText = '⚠️ Start Ollama (OLLAMA_ORIGINS=* ollama serve) or LM Studio on laptop';
+      document.getElementById('llm-toggle').checked = false;
+      localLlmEnabled = false;
+      return;
+    }
+    statusEl.innerText = '🟢 Serving ' + localLlmModel + ' to offline mesh phones';
+    appendMsg('Local AI Bridge', '🧠 Sharing laptop model (' + localLlmModel + ') with offline mesh room!', false);
+
+    localLlmTimer = setInterval(async () => {
+      if (!localLlmEnabled || !lanReachable || !phoneLanIp || localLlmBusy) return;
+      try {
+        const pollRes = await fetch('http://' + phoneLanIp + ':8080/api/local-llm/poll?model=' + encodeURIComponent(localLlmModel));
+        if (!pollRes.ok) return;
+        const job = await pollRes.json();
+        if (job && job.hasJob && job.prompt) {
+          localLlmBusy = true;
+          statusEl.innerText = '⚡ Answering /ask for ' + (job.requester || 'Mesh Peer') + '...';
+          const answer = await runLocalLlmInference(job.prompt);
+          if (answer) {
+            await fetch('http://' + phoneLanIp + ':8080/api/local-llm/reply', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                jobId: job.jobId || '',
+                question: job.question || job.prompt,
+                answer: answer,
+                model: localLlmModel
+              })
+            });
+          }
+          statusEl.innerText = '🟢 Serving ' + localLlmModel + ' to offline mesh phones';
+          localLlmBusy = false;
+        }
+      } catch (e) {
+        localLlmBusy = false;
+      }
+    }, 1300);
+  }
+
+  async function sendDockChat() {
+    const inp = document.getElementById('chat-input');
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = '';
+    appendMsg('Me', text, true);
+    if (lanWs && lanWs.readyState === 1) {
+      lanWs.send(JSON.stringify({ sender: 'Laptop Dock', message: text }));
+      return;
+    }
+    const id = 'chat_' + Date.now();
+    seenIds.add(id);
+    fetch(RELAY_BASE + '/airchat_room_' + currentPin, {
+      method: 'POST',
+      body: JSON.stringify({ id: id, senderId: 'laptop_dock', senderName: 'Laptop Dock 🌐', sender: 'Laptop Dock 🌐', message: text, text: text, ts: Date.now() })
+    }).catch(()=>{});
+  }
+
+  function popOutLeftTile() {
+    window.open(window.location.href, 'AirChatLeftDock', 'width=340,height=740,left=0,top=40,menubar=no,toolbar=no,location=no,status=no');
+  }
+
+  function downloadStandaloneApp() {
+    document.getElementById('pin-input').setAttribute('value', currentPin);
+    document.getElementById('ip-input').setAttribute('value', phoneLanIp);
+    const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+    const blob = new Blob([html], { type: 'text/html' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'AirChat-Drop.html';
+    a.click();
+  }
+
+  // Initial Zero-QR auto-discovery on startup
+  if (location.hostname && location.hostname !== 'localhost' && !location.protocol.startsWith('file')) {
+    phoneLanIp = location.hostname;
+    document.getElementById('ip-input').value = phoneLanIp;
+  }
+  applyConnectionSettings();
+</script>
+
+</body></html>

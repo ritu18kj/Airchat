@@ -51,10 +51,18 @@ object MeshStorageManager {
     }
 
     /**
-     * Sanitizes fileName to avoid directory traversal or invalid characters.
+     * Sanitizes fileName to avoid directory traversal or invalid characters,
+     * while decoding URL-encoded segments (%20, parentheses, etc.) and stripping query params.
      */
     fun sanitizeFileName(rawName: String): String {
-        val cleanName = rawName.substringAfterLast("/").substringAfterLast("\\").trim()
+        val withoutQuery = rawName.substringBefore("?").substringBefore("#")
+        val rawSegment = withoutQuery.substringAfterLast("/").substringAfterLast("\\").trim()
+        val decoded = try {
+            Uri.decode(rawSegment).trim()
+        } catch (_: Exception) {
+            rawSegment
+        }
+        val cleanName = decoded.substringAfterLast("/").substringAfterLast("\\").trim()
         return if (cleanName.isBlank()) "mesh_file_${System.currentTimeMillis()}" else cleanName
     }
 
