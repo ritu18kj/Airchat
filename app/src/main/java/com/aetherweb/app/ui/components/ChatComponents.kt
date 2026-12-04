@@ -222,6 +222,11 @@ fun ChatBubble(
                     }
                 // Sender Header for Incoming group chats: only shown on first message in sender thread
                 if (!isFromMe && isFirstInThread) {
+                    val isAiAssistant = message.senderName.contains("Mesh Internet Gateway") ||
+                        message.senderName.contains("AirChat AI") ||
+                        message.senderId == "system_gateway"
+                    val displaySenderName = if (isAiAssistant) "✨ AirChat AI" else message.senderName
+                    val displaySenderHandle = if (isAiAssistant) "@ai" else senderHandle
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -229,14 +234,14 @@ fun ChatBubble(
                             .padding(bottom = 2.dp)
                     ) {
                         Text(
-                            text = message.senderName,
+                            text = displaySenderName,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = senderColor
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = senderHandle,
+                            text = displaySenderHandle,
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF8696A0),
                             fontSize = 11.sp
@@ -345,11 +350,24 @@ fun ChatBubble(
                         }
                     }
                 } else {
-                    // Main Message Content
-                    if (textWithoutUrl.isNotEmpty()) {
+                    // Strip any legacy developer telemetry lines so users only see clean message content
+                    val cleanDisplayText = remember(textWithoutUrl) {
+                        textWithoutUrl.lines()
+                            .filterNot { line ->
+                                val t = line.trim()
+                                (t.startsWith("_(⚡") && t.endsWith(")_")) ||
+                                    t.startsWith("🧠 *Micro-Packet") ||
+                                    t.startsWith("🧠 *Offline ") ||
+                                    t.startsWith("*Q:*")
+                            }
+                            .joinToString("\n")
+                            .trim()
+                    }
+
+                    if (cleanDisplayText.isNotEmpty()) {
                         SelectionContainer {
                             Text(
-                                text = textWithoutUrl,
+                                text = cleanDisplayText,
                                 color = Color(0xFFE9EDEF),
                                 fontSize = 15.sp,
                                 lineHeight = 20.sp
@@ -654,10 +672,10 @@ fun ChatInput(
 
     val commandModes = remember {
         listOf(
-            Triple("✦ /ask AI", "/ask ", Color(0xFFFFB74D)),
-            Triple("🌐 /tr", "/tr ", Color(0xFF38BDF8)),
-            Triple("☁ /weather", "/weather ", WhatsAppGreen),
-            Triple("📖 /wiki", "/wiki ", Color(0xFFB388FF))
+            Triple("✨ Ask AI", "/ask ", Color(0xFFFFB74D)),
+            Triple("🌐 Translate", "/tr ", Color(0xFF38BDF8)),
+            Triple("🌦️ Weather", "/weather ", WhatsAppGreen),
+            Triple("📚 Wikipedia", "/wiki ", Color(0xFFB388FF))
         )
     }
 
@@ -869,7 +887,7 @@ fun ChatInput(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = modePrefix.trim(),
+                                        text = modeLabel,
                                         color = modeColor,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
@@ -893,11 +911,11 @@ fun ChatInput(
                                 .testTag("message_input"),
                             placeholder = {
                                 val placeholderText = when (stickyCommandPrefix) {
-                                    "/ask " -> "Ask AI anything (stays in /ask mode)..."
+                                    "/ask " -> "Ask AI anything..."
                                     "/tr " -> "Type e.g. hindi hello friend..."
                                     "/weather " -> "Enter city name..."
-                                    "/wiki " -> "Enter topic to lookup..."
-                                    else -> "Message or /ask..."
+                                    "/wiki " -> "Enter Wikipedia topic..."
+                                    else -> "Message..."
                                 }
                                 Text(
                                     placeholderText,
@@ -919,26 +937,22 @@ fun ChatInput(
                             maxLines = 5
                         )
 
-                        // Subtle ✦ AI toggle button inside the message box
-                        IconButton(
-                            onClick = {
-                                if (stickyCommandPrefix != null) {
-                                    // Exit sticky AI mode & hide strip
-                                    stickyCommandPrefix = null
-                                    showAiQuickStrip = false
-                                } else {
+                        // Only show ✦ AI toggle button inside the text box when the top AI strip is closed
+                        if (!showCommandPills) {
+                            IconButton(
+                                onClick = {
                                     showAiQuickStrip = true
                                     stickyCommandPrefix = "/ask "
-                                }
-                            },
-                            modifier = Modifier.size(34.dp).testTag("composer_ai_button")
-                        ) {
-                            Icon(
-                                Icons.Default.AutoAwesome,
-                                contentDescription = "AI Tools",
-                                tint = if (activeMode != null || showCommandPills) Color(0xFFFFB74D) else WhatsAppSubtleText,
-                                modifier = Modifier.size(19.dp)
-                            )
+                                },
+                                modifier = Modifier.size(34.dp).testTag("composer_ai_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = "AI Tools",
+                                    tint = WhatsAppSubtleText,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
 
                         // Photo picker icon (Bitchat / WhatsApp style)

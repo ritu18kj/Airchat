@@ -838,12 +838,23 @@ class MeshForegroundService : Service() {
  )
                 if (hotspotInfo.isActive) {
                     scope.launch {
-                        var newIp = NetworkUtils.getLocalIpAddress()
+                        // Immediately publish BLE Wi-Fi credentials with initial best-effort IP so nearby phones see SSID+Password in <0.5s
+                        val initialState = com.aetherweb.app.MeshNetworkManager.uiState.value
+                        val initialPwd = if (!initialState.autoShareHotspotOverBle) "PRIVATE" else hotspotInfo.password
+                        val initialPin = initialState.webSessionPin.ifBlank { "482910" }
+                        val fastIp = NetworkUtils.getHotspotIp() ?: NetworkUtils.getLocalIpAddress().takeIf { it != "127.0.0.1" } ?: "192.168.43.1"
+                        manager.bleMeshManager?.updateWifiBridgeCredentials(hotspotInfo.ssid, initialPwd, fastIp, initialPin)
+
+                        // Wait up to 6 seconds (at 350ms intervals) for the kernel SoftAP interface (ap0/swlan0/wlan1) to assign its exact IPv4 address
+                        var newIp = NetworkUtils.getHotspotIp() ?: ""
                         var retries = 0
-                        while (newIp == "127.0.0.1" && retries < 15) {
-                            kotlinx.coroutines.delay(1000)
-                            newIp = NetworkUtils.getLocalIpAddress()
+                        while ((newIp.isBlank() || newIp == "127.0.0.1") && retries < 16) {
+                            kotlinx.coroutines.delay(350)
+                            newIp = NetworkUtils.getHotspotIp() ?: ""
                             retries++
+                        }
+                        if (newIp.isBlank() || newIp == "127.0.0.1") {
+                            newIp = NetworkUtils.getLocalIpAddress()
                         }
                         com.aetherweb.app.MeshNetworkManager._uiState.value = com.aetherweb.app.MeshNetworkManager._uiState.value.copy(hotspotIp = newIp)
                         com.aetherweb.app.LocalDnsServer.start(newIp)

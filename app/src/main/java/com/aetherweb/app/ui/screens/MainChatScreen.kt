@@ -83,22 +83,8 @@ fun MainChatScreen(
 
     val cdnFilePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: android.net.Uri? ->
         if (uri != null) {
-            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
-            scope.launch {
-                try {
-                    val name = com.aetherweb.app.MeshStorageManager.sanitizeFileName(uri.lastPathSegment ?: "shared_file_${System.currentTimeMillis()}")
-                    context.contentResolver.openInputStream(uri)?.use { inStream ->
-                        com.aetherweb.app.MeshStorageManager.saveStreamToCache(context, name, inStream)
-                    }
-                    val downloadUrl = "http://${com.aetherweb.app.NetworkUtils.getLocalIpAddress()}:8080/files/${android.net.Uri.encode(name)}"
-                    com.aetherweb.app.MeshNetworkManager.webServerManager?.broadcastMessage("Shared a file: $downloadUrl", uiState.localUserName)
-                    withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        android.widget.Toast.makeText(context, "Hosted on Offline CDN: $name", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
+            viewModel.shareFile(uri)
+            android.widget.Toast.makeText(context, "Sharing file to Chat, Laptop Dock & Cloud Bridge...", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -261,6 +247,7 @@ fun MainChatScreen(
     val isGameActive = uiState.sharedMediaType != "none" && uiState.sharedMediaType.isNotEmpty()
 
     var showTopMenu by remember { mutableStateOf(false) }
+    var showUnifiedConnectSheet by remember { mutableStateOf(false) }
     var showInternetBridgeDialog by remember { mutableStateOf(false) }
     var showRoomSetupDialog by remember { mutableStateOf(false) }
     var showRoomCapacityDialog by remember { mutableStateOf(false) }
@@ -393,33 +380,40 @@ fun MainChatScreen(
                         containerColor = if (uiState.isEmergencyMode) Color(0xFFB71C1C) else Color(0xFF1F2C34)
                     ),
                     actions = {
-                        // Live ● Internet / ● Mesh Top-Bar Status Pill
+                        // Unified + Connect Top-Bar Pill (consolidates Nearby Mesh, Laptop Drop, and 6-Digit PIN Bridge)
                         val isInternetOn = uiState.isCloudBridgeEnabled
+                        val isMeshActive = connectedCount > 0 || uiState.isHotspotActive
                         val pillDotColor = when {
                             uiState.isAppSleeping -> Color(0xFF9FA8DA)
+                            isMeshActive -> WhatsAppGreen
                             isInternetOn -> Color(0xFF38BDF8)
-                            connectedCount > 0 || uiState.isHotspotActive -> WhatsAppGreen
-                            else -> WhatsAppSubtleText
+                            else -> WhatsAppGreen
                         }
                         val pillText = when {
                             uiState.isAppSleeping -> "Sleep"
-                            isInternetOn -> "Internet"
-                            else -> "Mesh"
+                            connectedCount > 0 -> "$connectedCount Connected"
+                            uiState.isHotspotActive -> "Hosting"
+                            isInternetOn -> "PIN ${uiState.webSessionPin.ifBlank { "Active" }}"
+                            else -> "+ Connect"
                         }
                         Surface(
-                            onClick = { showInternetBridgeDialog = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF131C21),
+                            onClick = { showUnifiedConnectSheet = true },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isMeshActive) Color(0xFF0F2E22) else Color(0xFF131C21),
                             border = BorderStroke(
                                 1.dp,
-                                if (isInternetOn) Color(0xFF38BDF8).copy(alpha = 0.55f) else Color(0xFF2B3B45)
+                                when {
+                                    isMeshActive -> WhatsAppGreen.copy(alpha = 0.7f)
+                                    isInternetOn -> Color(0xFF38BDF8).copy(alpha = 0.65f)
+                                    else -> WhatsAppGreen.copy(alpha = 0.45f)
+                                }
                             ),
                             modifier = Modifier
-                                .padding(end = 2.dp)
-                                .testTag("header_internet_mesh_pill")
+                                .padding(end = 4.dp)
+                                .testTag("header_connect_button")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
@@ -431,8 +425,8 @@ fun MainChatScreen(
                                 )
                                 Text(
                                     text = pillText,
-                                    color = if (isInternetOn) Color(0xFF38BDF8) else Color(0xFFE9EDEF),
-                                    fontSize = 11.sp,
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -462,20 +456,6 @@ fun MainChatScreen(
                             modifier = Modifier.size(40.dp).testTag("header_call_button")
                         ) {
                             Icon(Icons.Default.Call, contentDescription = "Start Call", tint = Color(0xFFE9EDEF), modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(
-                            onClick = {
-                                selectedQrTab = 0
-                                showHotspotDialog = true
-                            },
-                            modifier = Modifier.size(40.dp).testTag("header_connect_button")
-                        ) {
-                            Icon(
-                                Icons.Default.QrCode2,
-                                contentDescription = "Connect & Share",
-                                tint = if (uiState.isHotspotActive || connectedCount > 0) WhatsAppGreen else Color(0xFFE9EDEF),
-                                modifier = Modifier.size(20.dp)
-                            )
                         }
                         IconButton(
                             onClick = { showTopMenu = true },
@@ -628,24 +608,24 @@ fun MainChatScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = { revealBannerPwd = !revealBannerPwd },
-                            modifier = Modifier.size(26.dp).testTag("banner_toggle_hotspot_pwd")
+                            modifier = Modifier.size(48.dp).testTag("banner_toggle_hotspot_pwd")
                         ) {
                             Icon(
                                 if (revealBannerPwd) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                 contentDescription = if (revealBannerPwd) "Hide Password" else "Show Password",
                                 tint = Color(0xFFD1D7DB),
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         IconButton(
                             onClick = { viewModel.copyHotspotInfoToClipboard(context) },
-                            modifier = Modifier.size(26.dp).testTag("banner_copy_hotspot_pwd")
+                            modifier = Modifier.size(48.dp).testTag("banner_copy_hotspot_pwd")
                         ) {
                             Icon(
                                 Icons.Default.ContentCopy,
                                 contentDescription = "Copy Wi-Fi & Password",
                                 tint = WhatsAppGreen,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         IconButton(
@@ -653,13 +633,13 @@ fun MainChatScreen(
                                 selectedQrTab = 1
                                 showHotspotDialog = true
                             },
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 Icons.Default.QrCode2,
                                 contentDescription = "Show Hotspot QR",
                                 tint = Color(0xFF38BDF8),
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -724,7 +704,11 @@ fun MainChatScreen(
                             uiState = uiState,
                             viewModel = viewModel,
                             onUserClick = { selectedUser = it },
-                            onNavigateToFeed = { currentTab = "Vault" }
+                            onNavigateToFeed = { currentTab = "Vault" },
+                            onOpenConnectDoor = { mode ->
+                                selectedQrTab = mode
+                                showHotspotDialog = true
+                            }
                         )
                     }
                     "Calls" -> {
@@ -732,11 +716,10 @@ fun MainChatScreen(
                             uiState = uiState,
                             callLogs = callLogs,
                             onInitiateCall = { peerId, peerName, isVideo ->
-                                val peerIp = if (uiState.isHotspotActive) {
-                                    com.aetherweb.app.MeshNetworkManager.wifiSocketManager?.activeConnections?.keys?.firstOrNull() ?: ""
-                                } else {
-                                    "192.168.49.1"
-                                }
+                                val activeSocketIp = com.aetherweb.app.MeshNetworkManager.wifiSocketManager?.activeConnections?.keys?.firstOrNull()
+                                val peerIp = activeSocketIp
+                                    ?: uiState.discoveredHostIp?.takeIf { it.isNotBlank() }
+                                    ?: if (uiState.isHotspotActive) "" else "192.168.49.1"
                                 CallManager.initiateCall(peerId, peerName, peerIp, isVideo) { payload ->
                                     com.aetherweb.app.MeshNetworkManager.meshRouter.routeLocalMessage(payload)
                                     com.aetherweb.app.MeshNetworkManager.webServerManager?.broadcastMessage(payload, com.aetherweb.app.MeshNetworkManager.localNodeId)
@@ -2522,24 +2505,124 @@ fun MainChatScreen(
                                 Text("Test", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
-                        Surface(
-                            color = Color(0xFF1A252C),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "✦ AI Route: ${com.aetherweb.app.LifelineManager.getActiveAiRouteSummary(context)}",
-                                color = Color(0xFFA78BFA),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = { showInternetBridgeDialog = false }) {
                         Text("Done", color = WhatsAppGreen, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        if (showUnifiedConnectSheet) {
+            AlertDialog(
+                onDismissRequest = { showUnifiedConnectSheet = false },
+                containerColor = Color(0xFF131C21),
+                title = {
+                    Text("Connect Device", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Choice 1: Nearby Phone (Offline Wi-Fi + BLE Mesh)
+                        Surface(
+                            onClick = {
+                                showUnifiedConnectSheet = false
+                                selectedQrTab = 0
+                                if (!uiState.isHotspotActive && uiState.discoveredHostSsid != null && !uiState.isWifiConnected) {
+                                    viewModel.connectToDiscoveredHotspot()
+                                } else {
+                                    showHotspotDialog = true
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF0F2E22),
+                            border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.WifiTethering, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(24.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        if (uiState.discoveredHostSsid != null && !uiState.isHotspotActive)
+                                            "Join Nearby: ${uiState.discoveredHostSsid}"
+                                        else if (uiState.isHotspotActive)
+                                            "Manage Offline Room (${uiState.hotspotSsid})"
+                                        else
+                                            "Nearby Phone (Offline Wi-Fi + BLE)",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp
+                                    )
+                                    Text(
+                                        "Auto-shares Wi-Fi password over BLE with nearby phones",
+                                        color = WhatsAppSubtleText,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = WhatsAppGreen)
+                            }
+                        }
+
+                        // Choice 2: Laptop / PC Browser
+                        Surface(
+                            onClick = {
+                                showUnifiedConnectSheet = false
+                                selectedQrTab = 1
+                                showHotspotDialog = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF1A252C),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.LaptopMac, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(24.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Laptop / PC Browser", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    Text("Send AirChat-Drop.html or open http://${uiState.hotspotIp.ifBlank { "192.168.43.1" }}:8080", color = WhatsAppSubtleText, fontSize = 11.5.sp)
+                                }
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF38BDF8))
+                            }
+                        }
+
+                        // Choice 3: Remote Device (6-Digit PIN Cloud Bridge)
+                        Surface(
+                            onClick = {
+                                showUnifiedConnectSheet = false
+                                showInternetBridgeDialog = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF1A252C),
+                            border = BorderStroke(1.dp, Color(0xFFB388FF).copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.Public, contentDescription = null, tint = Color(0xFFB388FF), modifier = Modifier.size(24.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Remote Device (6-Digit PIN)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    Text("Sync chat & files across any Wi-Fi or 5G network", color = WhatsAppSubtleText, fontSize = 11.5.sp)
+                                }
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFFB388FF))
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showUnifiedConnectSheet = false }) {
+                        Text("Close", color = WhatsAppSubtleText)
                     }
                 }
             )
@@ -2708,7 +2791,8 @@ fun ChatTab(
     uiState: MeshState,
     viewModel: MeshViewModel,
     onUserClick: (ChatMessage) -> Unit,
-    onNavigateToFeed: () -> Unit = {}
+    onNavigateToFeed: () -> Unit = {},
+    onOpenConnectDoor: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -3145,8 +3229,8 @@ fun ChatTab(
             }
         }
 
-        // --- Pinned Hotspot Banner ---
-        if (uiState.pinnedHotspot != null) {
+        // --- Pinned Hotspot Banner (only show when top Hotspot Credential Bar isn't already showing the same SSID) ---
+        if (uiState.pinnedHotspot != null && !(uiState.isHotspotActive && uiState.hotspotSsid == uiState.pinnedHotspot?.ssid)) {
             val pinned = uiState.pinnedHotspot!!
             val context = androidx.compose.ui.platform.LocalContext.current
             Card(
@@ -3175,9 +3259,9 @@ fun ChatTab(
                         }
                         IconButton(
                             onClick = { viewModel.unpinHotspot() },
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Unpin", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f))
+                            Icon(Icons.Default.Close, contentDescription = "Unpin", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f))
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
@@ -3657,36 +3741,131 @@ fun ChatTab(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 32.dp, horizontal = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .padding(vertical = 18.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Surface(
                             shape = CircleShape,
                             color = Color(0xFF1F2C34),
-                            modifier = Modifier.size(56.dp)
+                            modifier = Modifier.size(52.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Default.Security,
                                     contentDescription = null,
                                     tint = WhatsAppGreen,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(26.dp)
                                 )
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
                         Text(
-                            text = if (uiState.activeDmPeerId != null) "Private Chat" else "#mesh",
+                            text = if (uiState.activeDmPeerId != null) "Private 1-on-1 Chat" else "Welcome to AirChat #mesh",
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFE9EDEF),
-                            fontSize = 15.sp
+                            fontSize = 16.sp
                         )
-                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (uiState.activeDmPeerId != null) "End-to-end encrypted" else "BLE • Wi-Fi • Zero servers",
+                            text = if (uiState.activeDmPeerId != null) "End-to-end encrypted direct session" else "Zero-Install Laptop Dock • BLE/Wi-Fi Mesh • 1-Bar AI & Wiki",
                             style = MaterialTheme.typography.labelSmall,
                             color = WhatsAppSubtleText
                         )
+
+                        if (uiState.activeDmPeerId == null) {
+                            Spacer(Modifier.height(4.dp))
+
+                            // Action Card 1: Connect My Laptop (Zero-QR Dock)
+                            Surface(
+                                onClick = { onOpenConnectDoor(0) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF131C21),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().testTag("quickstart_connect_laptop")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFF38BDF8).copy(alpha = 0.16f),
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.LaptopMac, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("💻 Connect Laptop (Zero-QR Dock)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                        Text("Instant File Cards & 2-Way Live Clipboard via AirChat-Drop.html", color = WhatsAppSubtleText, fontSize = 11.5.sp)
+                                    }
+                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF38BDF8))
+                                }
+                            }
+
+                            // Action Card 2: Host or Join Nearby Offline Room
+                            Surface(
+                                onClick = { onOpenConnectDoor(1) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF131C21),
+                                border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().testTag("quickstart_offline_hotspot")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = WhatsAppGreen.copy(alpha = 0.16f),
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.WifiTethering, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("📡 Start Offline Wi-Fi / BLE Room", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                        Text("1-tap BLE auto-connect or zero-install :8080 browser join", color = WhatsAppSubtleText, fontSize = 11.5.sp)
+                                    }
+                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = WhatsAppGreen)
+                                }
+                            }
+
+                            // Action Card 3: Test Low-Signal AI & Wikipedia RAG
+                            Surface(
+                                onClick = {
+                                    viewModel.sendMessage("/wiki captain of Mumbai Indians")
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF131C21),
+                                border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().testTag("quickstart_try_ai_wiki")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFFFFB74D).copy(alpha = 0.16f),
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color(0xFFFFB74D), modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("🧠 Ask AI & Wikipedia", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                        Text("Tap to test '/wiki captain of Mumbai Indians' or use ✦ below", color = WhatsAppSubtleText, fontSize = 11.5.sp)
+                                    }
+                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFFFFB74D))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3843,7 +4022,7 @@ fun VaultAndToolsTab(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. 3-Tile Visual Action Strip (Icon + 1-word label — Zero paragraphs)
+        // 1. Focused File & Laptop Drop Strip (100% consumer file transfer focus)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -3852,48 +4031,60 @@ fun VaultAndToolsTab(
                 onClick = onShareFileClick,
                 shape = RoundedCornerShape(14.dp),
                 color = Color(0xFF0F2E22),
-                border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.5f)),
-                modifier = Modifier.weight(1f).height(70.dp).testTag("vault_share_file")
+                border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.55f)),
+                modifier = Modifier.weight(1f).height(68.dp).testTag("vault_share_file")
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = "Share File", tint = WhatsAppGreen, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.height(4.dp))
-                    Text("Share File", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.UploadFile, contentDescription = "Share File", tint = WhatsAppGreen, modifier = Modifier.size(24.dp))
+                    Column {
+                        Text("Share File", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("To Chat & Laptop", color = WhatsAppSubtleText, fontSize = 11.sp)
+                    }
                 }
             }
             Surface(
-                onClick = { viewModel.setSharedMedia("canvas", "", "collaborative", 0) },
+                onClick = {
+                    try {
+                        val pin = uiState.webSessionPin.ifBlank { "482910" }
+                        val ip = uiState.hotspotIp.ifBlank { com.aetherweb.app.NetworkUtils.getLocalIpAddress() }
+                        val html = com.aetherweb.app.PocketCdnPacks.getDesktopDockHtml(pin, ip)
+                        val dockFile = java.io.File(context.cacheDir, "AirChat-Drop.html")
+                        dockFile.writeText(html, Charsets.UTF_8)
+                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            dockFile
+                        )
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/html"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "AirChat-Drop.html (Zero-QR Laptop Dock)")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Send AirChat-Drop.html to Laptop"))
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(context, "Open http://${uiState.hotspotIp.ifBlank { "192.168.43.1" }}:8080/dock on laptop", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                },
                 shape = RoundedCornerShape(14.dp),
                 color = cardBg,
-                border = BorderStroke(1.dp, borderColor),
-                modifier = Modifier.weight(1f).height(70.dp).testTag("vault_board")
+                border = BorderStroke(1.dp, skyBlue.copy(alpha = 0.45f)),
+                modifier = Modifier.weight(1f).height(68.dp).testTag("vault_laptop_dock")
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.Draw, contentDescription = "Board", tint = skyBlue, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.height(4.dp))
-                    Text("Board", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            Surface(
-                onClick = { viewModel.setSharedMedia("ide", "", "local", 0) },
-                shape = RoundedCornerShape(14.dp),
-                color = cardBg,
-                border = BorderStroke(1.dp, borderColor),
-                modifier = Modifier.weight(1f).height(70.dp).testTag("vault_studio")
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(Icons.Default.Code, contentDescription = "Studio", tint = Color(0xFFB388FF), modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.height(4.dp))
-                    Text("Studio", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.LaptopMac, contentDescription = "Laptop Drop", tint = skyBlue, modifier = Modifier.size(22.dp))
+                    Column {
+                        Text("Laptop Drop", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("AirChat-Drop.html", color = WhatsAppSubtleText, fontSize = 11.sp)
+                    }
                 }
             }
         }
@@ -4101,6 +4292,57 @@ fun VaultAndToolsTab(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Collapsible Developer & Studio Tools Accordion (kept out of the way of everyday file users)
+        var showDevToolsAccordion by remember { mutableStateOf(false) }
+        Surface(
+            onClick = { showDevToolsAccordion = !showDevToolsAccordion },
+            shape = RoundedCornerShape(14.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Build, contentDescription = null, tint = Color(0xFFB388FF), modifier = Modifier.size(18.dp))
+                        Text("Workspace & Developer Tools", color = Color(0xFFE9EDEF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Icon(
+                        if (showDevToolsAccordion) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = "Toggle Tools",
+                        tint = WhatsAppSubtleText
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(visible = showDevToolsAccordion) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.setSharedMedia("canvas", "", "collaborative", 0) },
+                            modifier = Modifier.weight(1f).testTag("vault_board")
+                        ) {
+                            Icon(Icons.Default.Draw, contentDescription = null, tint = skyBlue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Whiteboard", fontSize = 12.sp, color = Color.White)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.setSharedMedia("ide", "", "local", 0) },
+                            modifier = Modifier.weight(1f).testTag("vault_studio")
+                        ) {
+                            Icon(Icons.Default.Code, contentDescription = null, tint = Color(0xFFB388FF), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Code Studio", fontSize = 12.sp, color = Color.White)
                         }
                     }
                 }

@@ -278,12 +278,7 @@ object LifelineManager {
         question: String,
         bodyText: String
     ): String {
-        val cleanBody = bodyText.trim()
-        val t = MicroPacketAiCodec.measureCompressionTelemetry(question, cleanBody)
-        val mtuBadge = if (t.fitsSingleMtu) "1 MTU" else "Multi-MTU"
-        val entropyStr = "%.2f".format(t.shannonEntropyBitsPerChar)
-        return "🧠 *$headerLabel*\n*Q:* $question\n\n$cleanBody\n\n" +
-            "_(⚡ ${t.dictDeflateBytes}B Dict-Deflate • ${t.gzipWireBytes}B GZIP • ${t.savedPercent}% saved • $mtuBadge • H=${entropyStr}b/c • SimHash ${t.simHashHex})_"
+        return bodyText.trim()
     }
 
     fun onLocalLlmReplyReceived(context: Context, jobId: String, question: String, answer: String, modelName: String) {
@@ -500,7 +495,7 @@ object LifelineManager {
         if (isAskCmd && askQuestion.isNotBlank()) {
             val cached = lookupSemanticCache(context, askQuestion)
             if (!cached.isNullOrBlank()) {
-                postGatewayReplyToRoom(context, "$cached\n_(⚡ 0-Byte Persistent SimHash LSH Cache Hit)_")
+                postGatewayReplyToRoom(context, cached)
                 return true
             }
         }
@@ -661,7 +656,7 @@ object LifelineManager {
     private fun postLocalNoticeOnly(noticeText: String) {
         val msg = ChatMessage(
             id = UUID.randomUUID().toString(),
-            senderName = "🌐 Mesh Internet Gateway",
+            senderName = "✨ AirChat AI",
             senderId = "system_gateway",
             message = noticeText,
             isFromMe = false
@@ -673,7 +668,7 @@ object LifelineManager {
         val msgId = UUID.randomUUID().toString()
         val gatewayMsg = ChatMessage(
             id = msgId,
-            senderName = "🌐 Mesh Internet Gateway",
+            senderName = "✨ AirChat AI",
             senderId = "system_gateway",
             message = replyText,
             isFromMe = false
@@ -682,14 +677,14 @@ object LifelineManager {
 
         val chatPacket = com.aetherweb.app.protocol.MeshPacket.Chat(
             message = replyText,
-            senderName = "🌐 Mesh Internet Gateway",
-            senderHandle = "@gateway",
+            senderName = "✨ AirChat AI",
+            senderHandle = "@ai",
             recipientId = null,
             messageId = msgId
         )
         MeshNetworkManager.meshRouter.routePacket(chatPacket)
-        MeshNetworkManager.fanOutToGuests(replyText, "🌐 Mesh Internet Gateway")
-        publishToCloudBridgeIfActive(context, msgId, "system_gateway", "🌐 Mesh Internet Gateway", replyText)
+        MeshNetworkManager.fanOutToGuests(replyText, "✨ AirChat AI")
+        publishToCloudBridgeIfActive(context, msgId, "system_gateway", "✨ AirChat AI", replyText)
     }
 
     // =========================================================================
@@ -698,19 +693,16 @@ object LifelineManager {
 
     private fun fetchSmartAskAnswer(context: Context, question: String): String {
         if (question.isBlank()) {
-            val cacheCount = getSemanticCacheCount(context)
-            return "🧠 *Micro-Packet AI & Offline Local-LLM Mesh*\n" +
-                "• Route: ${getActiveAiRouteSummary(context)}\n" +
-                "• Persistent SimHash LSH Cache: $cacheCount offline answers\n" +
-                "Examples:\n" +
+            return "🧠 *AI Assistant*\n" +
+                "Ask anything — coding, quick facts, study help, or first-aid:\n" +
+                "• `/ask captain of Mumbai Indians`\n" +
                 "• `/ask binary search in Kotlin`\n" +
-                "• `/ask first aid for snake bite`\n" +
-                "• `/ask difference between TCP and UDP`"
+                "• `/ask first aid for snake bite`"
         }
 
         // 1. Check 0-byte Persistent SimHash + 4-Band LSH Semantic Cache first
         lookupSemanticCache(context, question)?.let { cached ->
-            return "$cached\n_(⚡ 0-Byte Persistent SimHash LSH Cache Hit)_"
+            return cached
         }
 
         // 2. Quantize prompt entropy (strip zero-entropy conversational fluff)

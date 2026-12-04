@@ -746,6 +746,23 @@ class WebServerManager(
                             call.respondText(e.message ?: "Unknown Error", status = io.ktor.http.HttpStatusCode.InternalServerError)
                         }
                     }
+                    get("/ppt") {
+                        try {
+                            call.response.header("Access-Control-Allow-Origin", "*")
+                            call.response.header("Cache-Control", "no-cache, no-store, must-revalidate")
+                            val pptName = "IGNITE_2.0_Error_404_AirChat.pptx"
+                            val bytes = this@WebServerManager.context.assets.open(pptName).use { it.readBytes() }
+                            call.response.header(io.ktor.http.HttpHeaders.ContentDisposition, "attachment; filename=\"$pptName\"")
+                            call.respondBytes(
+                                bytes = bytes,
+                                contentType = io.ktor.http.ContentType.parse("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+                                status = io.ktor.http.HttpStatusCode.OK
+                            )
+                        } catch (e: Exception) {
+                            Log.e("WebServer", "Error in /ppt route", e)
+                            call.respondText("PPTX not found: ${e.message}", status = io.ktor.http.HttpStatusCode.NotFound)
+                        }
+                    }
                     // Both APKs on the web: serves the bundled lite seed APK (full flavor).
                     // Lite flavor has no bundled asset, so it serves its own APK (it IS the lite app).
                     get("/download-lite") {

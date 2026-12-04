@@ -40,24 +40,27 @@ class HotspotManager(private val context: Context) {
                         super.onStarted(reservation)
                         this@HotspotManager.reservation = reservation
                         try {
+                            val rawSsid: String
+                            val rawPass: String
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 val softApConfig = reservation?.softApConfiguration
-                                _hotspotState.value = HotspotInfo(
-                                    isActive = true,
-                                    ssid = softApConfig?.ssid ?: "Unknown",
-                                    password = softApConfig?.passphrase ?: ""
-                                )
+                                rawSsid = softApConfig?.ssid ?: "Unknown"
+                                rawPass = softApConfig?.passphrase ?: ""
                             } else {
                                 @Suppress("DEPRECATION")
                                 val config = reservation?.wifiConfiguration
-                                _hotspotState.value = HotspotInfo(
-                                    isActive = true,
-                                    ssid = config?.SSID ?: "Unknown",
-                                    password = config?.preSharedKey ?: ""
-                                )
+                                rawSsid = config?.SSID ?: "Unknown"
+                                rawPass = config?.preSharedKey ?: ""
                             }
-                            Log.i("HotspotManager", "Hotspot started: ${_hotspotState.value.ssid}")
-                            DiagnosticLogger.log("Hotspot", "Started", "SSID: ${_hotspotState.value.ssid}", EventStatus.SUCCESS)
+                            val cleanSsid = rawSsid.trim().removeSurrounding("\"")
+                            val cleanPass = rawPass.trim().removeSurrounding("\"")
+                            _hotspotState.value = HotspotInfo(
+                                isActive = true,
+                                ssid = cleanSsid,
+                                password = cleanPass
+                            )
+                            Log.i("HotspotManager", "Hotspot started: $cleanSsid")
+                            DiagnosticLogger.log("Hotspot", "Started", "SSID: $cleanSsid", EventStatus.SUCCESS)
                         } catch (e: Exception) {
                             _hotspotState.value = HotspotInfo(isActive = false, error = "Failed to parse hotspot config: ${e.message}")
                             Log.e("HotspotManager", "Error parsing hotspot configuration", e)
@@ -77,7 +80,7 @@ class HotspotManager(private val context: Context) {
                         val errorMsg = when(reason) {
                             1 -> "ERROR_NO_CHANNEL (1): No available Wi-Fi channel."
                             2 -> "ERROR_GENERIC (2): Ensure Wi-Fi and Location are turned on in device Settings, and disable active system hotspots."
-                            3 -> "ERROR_INCOMPATIBLE_MODE (3): Another mode is active."
+                            3 -> "ERROR_INCOMPATIBLE_MODE (3): Turn off system Hotspot first, or share your active Wi-Fi."
                             4 -> "ERROR_TETHERING_DISALLOWED (4): Tethering is not permitted."
                             else -> "Failed to start: $reason"
                         }
@@ -130,15 +133,88 @@ class HotspotManager(private val context: Context) {
         }
     }
 
-    @SuppressLint("NewApi")
+    private fun connectSocketsAcrossAllCandidateGateways(
+        network: android.net.Network,
+        linkProperties: android.net.LinkProperties?,
+        explicitIp: String?
+    ) {
+        val candidates = LinkedHashSet<String>()
+        if (!explicitIp.isNullOrBlank() && explicitIp != "127.0.0.1" && explicitIp != "0.0.0.0") {
+            candidates.add(explicitIp.trim())
+        }
+        try {
+            if (linkProperties != null) {
+                for (route in linkProperties.routes) {
+                    val gw = route.gateway
+                    if (gw is java.net.Inet4Address && !gw.isLoopbackAddress) {
+                        val host = gw.hostAddress
+                        if (!host.isNullOrBlank() && host != "0.0.0.0" && host != "127.0.0.1") {
+                            candidates.add(host)
+                        }
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val dhcpHost = linkProperties.dhcpServerAddress?.hostAddress
+                    if (!dhcpHost.isNullOrBlank() && dhcpHost != "0.0.0.0" && dhcpHost != "127.0.0.1") {
+                        candidates.add(dhcpHost)
+                    }
+                }
+                for (la in linkProperties.linkAddresses) {
+                    val addr = la.address
+                    if (addr is java.net.Inet4Address && !addr.isLoopbackAddress) {
+                        val parts = (addr.hostAddress ?: "").split(".")
+                        if (parts.size == 4) {
+                            candidates.add("${parts[0]}.${parts[1]}.${parts[2]}.1")
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        for (gwIp in NetworkUtils.getActiveWifiGatewayIps(context)) {
+            candidates.add(gwIp)
+        }
+        candidates.add("192.168.43.1")
+        candidates.add("192.168.49.1")
+
+        for (targetIp in candidates) {
+            MeshNetworkManager.wifiSocketManager?.connectToPeer(targetIp, 8888, network)
+        }
+    }
+
+    @SuppressLint("NewApi", "MissingPermission")
     fun connectToHotspot(ssid: String, pass: String, ip: String? = null) {
+        val cleanSsid = ssid.trim().removeSurrounding("\"")
+        val cleanPass = pass.trim().removeSurrounding("\"")
+        if (cleanSsid.isBlank() || cleanSsid == "5G_PROXIMITY") return
+
+        if (cleanPass.isNotBlank() && cleanPass != "PRIVATE") {
+            try {
+                Handler(Looper.getMainLooper()).post {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("AirChat Wi-Fi Password", cleanPass))
+                }
+            } catch (_: Exception) {}
+        }
+
         disconnectFromHotspot() // Clear any existing connection request first
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val specifierBuilder = android.net.wifi.WifiNetworkSpecifier.Builder()
-                .setSsid(ssid)
+            try {
+                if (cleanPass.length in 8..63) {
+                    val suggestion = android.net.wifi.WifiNetworkSuggestion.Builder()
+                        .setSsid(cleanSsid)
+                        .setWpa2Passphrase(cleanPass)
+                        .setIsAppInteractionRequired(false)
+                        .build()
+                    wifiManager?.addNetworkSuggestions(listOf(suggestion))
+                }
+            } catch (_: Exception) {}
 
-            if (pass.length in 8..63) {
-                specifierBuilder.setWpa2Passphrase(pass)
+            val specifierBuilder = android.net.wifi.WifiNetworkSpecifier.Builder()
+                .setSsid(cleanSsid)
+
+            if (cleanPass.length in 8..63) {
+                specifierBuilder.setWpa2Passphrase(cleanPass)
             }
 
             val specifier = specifierBuilder.build()
@@ -150,17 +226,34 @@ class HotspotManager(private val context: Context) {
                 .build()
 
             val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            
+
             val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
                     super.onAvailable(network)
-                    // Do NOT call bindProcessToNetwork(network) so 5G Cellular Internet stays alive in parallel!
-                    // WifiSocketManager binds individual local sockets to this Wi-Fi Network handle directly.
                     LifelineManager.ensureCellularKeepAlive(context)
-                    Log.i("HotspotManager", "Connected to hotspot network (per-socket bound, parallel 5G active).")
-                    DiagnosticLogger.log("Hotspot", "Connected", "Joined mesh Wi-Fi (5G Parallel Active)", EventStatus.SUCCESS)
-                    if (ip != null) {
-                        MeshNetworkManager.wifiSocketManager?.connectToPeer(ip, 8888, network)
+                    Log.i("HotspotManager", "Connected to hotspot network $cleanSsid (per-socket bound, parallel 5G active).")
+                    DiagnosticLogger.log("Hotspot", "Connected", "Joined mesh Wi-Fi $cleanSsid (5G Parallel Active)", EventStatus.SUCCESS)
+                    val lp = try { connectivityManager.getLinkProperties(network) } catch (_: Exception) { null }
+                    connectSocketsAcrossAllCandidateGateways(network, lp, ip)
+                    MeshNetworkManager.wifiSocketManager?.triggerImmediateDiscovery()
+                }
+
+                override fun onLinkPropertiesChanged(
+                    network: android.net.Network,
+                    linkProperties: android.net.LinkProperties
+                ) {
+                    super.onLinkPropertiesChanged(network, linkProperties)
+                    connectSocketsAcrossAllCandidateGateways(network, linkProperties, ip)
+                }
+
+                override fun onUnavailable() {
+                    super.onUnavailable()
+                    Handler(Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Password copied ($cleanPass)! Select '$cleanSsid' in Wi-Fi Settings and paste.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
 
@@ -173,11 +266,15 @@ class HotspotManager(private val context: Context) {
             activeNetworkCallback = networkCallback
             try {
                 connectivityManager.requestNetwork(request, networkCallback)
-                DiagnosticLogger.log("Hotspot", "Connecting", "Requesting connection to $ssid", EventStatus.INFO)
+                DiagnosticLogger.log("Hotspot", "Connecting", "Requesting connection to $cleanSsid", EventStatus.INFO)
             } catch (e: Exception) {
                 DiagnosticLogger.log("Hotspot", "Error", "Failed to request network: ${e.message}", EventStatus.ERROR)
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    android.widget.Toast.makeText(context, "Auto-connect blocked by Android. Please use Copy Password fallback.", android.widget.Toast.LENGTH_LONG).show()
+                Handler(Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Password copied ($cleanPass)! Connect to '$cleanSsid' in Wi-Fi Settings.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         } else {

@@ -29,7 +29,7 @@ import kotlin.math.ln
  */
 object MicroPacketAiCodec {
 
-    private const val PREFS_NAME = "airchat_simhash_ai_cache_v3"
+    private const val PREFS_NAME = "airchat_simhash_ai_cache_v4"
     private const val KEY_ENTRIES = "lsh_entries"
     private const val MAX_CACHE_ENTRIES = 80
 
