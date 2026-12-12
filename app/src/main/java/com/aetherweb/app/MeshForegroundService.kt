@@ -419,7 +419,31 @@ class MeshForegroundService : Service() {
                 wakeLock?.acquire(15_000L) // 15-second initialization wake lock, then release to deep sleep
 
                 val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                wifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL, "MeshChat::WifiLock")
+                val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifiManager.createWifiLock(wifiMode, "MeshChat::WifiLock")
+
+                // Upgrade 1 & 4: Initialize Family SIM Hub + Always-On Background Intercom inside Foreground Service
+                FamilyHubManager.init(applicationContext)
+                IntercomEngine.init(
+                    applicationContext,
+                    MeshNetworkManager._uiState.value.localUserName.ifBlank { Build.MODEL }
+                )
+                IntercomEngine.start(applicationContext)
+
+                scope.launch {
+                    IntercomEngine.state.collect { st ->
+                        val keepWifiAlive = st.isRunning && st.isBackgroundAlwaysReady && st.isAutoHearEnabled
+                        if (keepWifiAlive) {
+                            updateWifiLockState(true)
+                        }
+                        updateForegroundIntercomNotification(st)
+                    }
+                }
 
                 startObserving()
                 // bitchat parity: BLE presence announcements (30 s cadence) + peer table
@@ -435,6 +459,31 @@ class MeshForegroundService : Service() {
                 Log.e("MeshForegroundService", "Initialization error", e)
             }
         }
+    }
+
+    private fun updateForegroundIntercomNotification(st: IntercomState) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val title = if (st.isBackgroundAlwaysReady && st.isAutoHearEnabled) {
+                "AirChat Intercom Ready • ${st.roomLabel}"
+            } else {
+                "AirChat Network Active"
+            }
+            val text = when {
+                !st.activeIncomingRoom.isNullOrBlank() -> "🔊 Hearing ${st.activeIncomingRoom} live"
+                st.incomingCall != null -> "📞 Incoming call from ${st.incomingCall.fromRoom}"
+                st.peers.isNotEmpty() -> "${st.peers.size} room${if (st.peers.size == 1) "" else "s"} online • Auto-Hear ${if (st.isAutoHearEnabled) "ON" else "Muted"}"
+                else -> "Listening for nearby floors, calls & Wi-Fi rooms"
+            }
+            val notification = NotificationCompat.Builder(this, "MeshChatServiceChannel")
+                .setContentTitle(title)
+                .setContentText(text)
+                .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+                .setOngoing(true)
+                .setSilent(true)
+                .build()
+            nm.notify(1, notification)
+        } catch (_: Exception) {}
     }
 
     private var networkChangeCallback: android.net.ConnectivityManager.NetworkCallback? = null
@@ -1212,6 +1261,7 @@ class MeshForegroundService : Service() {
         } catch (e: Exception) {}
         com.aetherweb.app.PresenceManager.stopAnnouncer()
         scope.cancel()
+        IntercomEngine.stop()
         MeshNetworkManager.hotspotManager?.stopHotspot()
         com.aetherweb.app.LocalDnsServer.stop()
         MeshNetworkManager.webServerManager?.stopServer()

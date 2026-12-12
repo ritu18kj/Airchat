@@ -45,7 +45,8 @@ data class ActiveToolInfo(val toolId: String, val title: String, val code: Strin
 @Composable
 fun MainChatScreen(
     viewModel: MeshViewModel,
-    onLaunchLocationPermission: () -> Unit
+    onLaunchLocationPermission: () -> Unit,
+    deferOnboarding: Boolean = false
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -62,7 +63,37 @@ fun MainChatScreen(
     }
         
     var currentTab by remember { mutableStateOf("Chat") }
+    var showVisualAssistScreen by remember { mutableStateOf(false) }
+    var visualAssistPeerName by remember { mutableStateOf<String?>(null) }
+    var showWebRtcVideoScreen by remember { mutableStateOf(false) }
+    var webRtcRemoteMode by remember { mutableStateOf(false) }
+    var webRtcRoomSlug by remember { mutableStateOf("home") }
+    var webRtcExplicitHostIp by remember { mutableStateOf<String?>(null) }
+    var webRtcAudioOnly by remember { mutableStateOf(false) }
+    var showFamilyOnboarding by remember { mutableStateOf(false) }
+    val intercomState by IntercomEngine.state.collectAsStateWithLifecycle()
+    val familyHubState by FamilyHubManager.state.collectAsStateWithLifecycle()
+    val dataGuardState by CellularBridgeClient.guardState.collectAsStateWithLifecycle()
     var showHotspotDialog by remember { mutableStateOf(false) }
+
+    // Initialize Family Hub & trigger 15-second first-launch Home/Hotel setup cleanly after permission prompt
+    LaunchedEffect(deferOnboarding) {
+        FamilyHubManager.init(context)
+        IntercomEngine.init(context, uiState.localUserName)
+        if (!deferOnboarding && !FamilyHubManager.state.value.isOnboardingDone) {
+            showFamilyOnboarding = true
+        }
+    }
+
+    // Auto-start 3-floor Wi-Fi Intercom listener cleanly when awake
+    LaunchedEffect(uiState.isAppSleeping) {
+        if (!uiState.isAppSleeping) {
+            IntercomEngine.init(context, uiState.localUserName)
+            IntercomEngine.start(context)
+        } else if (!IntercomEngine.state.value.isBackgroundAlwaysReady) {
+            IntercomEngine.stop()
+        }
+    }
     var selectedQrTab by remember { mutableIntStateOf(0) }
     var showTransportsSheet by remember { mutableStateOf(false) }
     var showCrossPlatformHubDialog by remember { mutableStateOf(false) }
@@ -506,8 +537,16 @@ fun MainChatScreen(
                     NavigationBarItem(
                         selected = currentTab == "Chat",
                         onClick = { currentTab = "Chat" },
-                        icon = { Icon(Icons.Default.Chat, "Chat") },
-                        label = { Text("Chats") }
+                        icon = { Icon(Icons.Default.Chat, contentDescription = "Chats") },
+                        label = { Text("Chats") },
+                        modifier = Modifier.testTag("nav_tab_chat")
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == "Vault" || currentTab == "Arcade" || currentTab == "Media",
+                        onClick = { currentTab = "Vault" },
+                        icon = { Icon(Icons.Default.FolderShared, contentDescription = "Vault & Share") },
+                        label = { Text("Vault") },
+                        modifier = Modifier.testTag("nav_tab_vault")
                     )
                     NavigationBarItem(
                         selected = currentTab == "Calls",
@@ -518,28 +557,15 @@ fun MainChatScreen(
                                 BadgedBox(
                                     badge = { Badge { Text(missedCount.toString()) } }
                                 ) {
-                                    Icon(Icons.Default.Call, "Calls")
+                                    Icon(Icons.Default.Call, contentDescription = "Calls & Visual Assist")
                                 }
                             } else {
-                                Icon(Icons.Default.Call, "Calls")
+                                Icon(Icons.Default.Call, contentDescription = "Calls & Visual Assist")
                             }
                         },
-                        label = { Text("Calls") }
+                        label = { Text("Calls") },
+                        modifier = Modifier.testTag("nav_tab_calls")
                     )
-                    NavigationBarItem(
-                        selected = currentTab == "Radar",
-                        onClick = { currentTab = "Radar" },
-                        icon = { Icon(Icons.Default.LocationOn, "Radar") },
-                        label = { Text("Radar") }
-                    )
-                    if (!isLite) {
-                        NavigationBarItem(
-                            selected = currentTab == "Vault" || currentTab == "Media",
-                            onClick = { currentTab = "Vault" },
-                            icon = { Icon(Icons.Default.Folder, "Vault") },
-                            label = { Text("Vault") }
-                        )
-                    }
                 }
             }
         },
@@ -596,7 +622,7 @@ fun MainChatScreen(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "${uiState.hotspotSsid}  •  ${if (revealBannerPwd) uiState.hotspotPassword else "••••••••"}",
+                            text = "${uiState.hotspotSsid}  •  ${if (revealBannerPwd) uiState.hotspotPassword else "••••••••"}  •  🛡️ ${dataGuardState.usedKb}KB/${dataGuardState.budgetCapMb}MB",
                             color = Color(0xFFE9EDEF),
                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                             fontSize = 11.sp,
@@ -697,7 +723,7 @@ fun MainChatScreen(
                     )
                 }
             } else {
-                // Tab Views
+                // Tab Views (Clean 3-Tab AirChat Identity: Chats · Vault · Calls)
                 when (currentTab) {
                     "Chat" -> {
                         ChatTab(
@@ -712,23 +738,50 @@ fun MainChatScreen(
                         )
                     }
                     "Calls" -> {
+                        androidx.activity.compose.BackHandler { currentTab = "Chat" }
                         CallsTabScreen(
                             uiState = uiState,
                             callLogs = callLogs,
                             onInitiateCall = { peerId, peerName, isVideo ->
-                                val activeSocketIp = com.aetherweb.app.MeshNetworkManager.wifiSocketManager?.activeConnections?.keys?.firstOrNull()
-                                val peerIp = activeSocketIp
-                                    ?: uiState.discoveredHostIp?.takeIf { it.isNotBlank() }
-                                    ?: if (uiState.isHotspotActive) "" else "192.168.49.1"
-                                CallManager.initiateCall(peerId, peerName, peerIp, isVideo) { payload ->
-                                    com.aetherweb.app.MeshNetworkManager.meshRouter.routeLocalMessage(payload)
-                                    com.aetherweb.app.MeshNetworkManager.webServerManager?.broadcastMessage(payload, com.aetherweb.app.MeshNetworkManager.localNodeId)
+                                if (isVideo) {
+                                    visualAssistPeerName = peerName
+                                    showVisualAssistScreen = true
+                                } else {
+                                    val activeSocketIp = com.aetherweb.app.MeshNetworkManager.wifiSocketManager?.activeConnections?.keys?.firstOrNull()
+                                    val peerIp = activeSocketIp
+                                        ?: uiState.discoveredHostIp?.takeIf { it.isNotBlank() }
+                                        ?: if (uiState.isHotspotActive) "" else "192.168.49.1"
+                                    CallManager.initiateCall(peerId, peerName, peerIp, false) { payload ->
+                                        com.aetherweb.app.MeshNetworkManager.meshRouter.routeLocalMessage(payload)
+                                        com.aetherweb.app.MeshNetworkManager.webServerManager?.broadcastMessage(payload, com.aetherweb.app.MeshNetworkManager.localNodeId)
+                                    }
                                 }
                             },
-                            onOpenVoiceRoom = { showVoiceRoomSheet = true }
+                            onOpenVoiceRoom = { showVoiceRoomSheet = true },
+                            onOpenVisualAssist = { peerName ->
+                                visualAssistPeerName = peerName
+                                showVisualAssistScreen = true
+                            },
+                            onOpenWebRtcVideo = { remote ->
+                                webRtcRemoteMode = remote
+                                webRtcRoomSlug = "home"
+                                webRtcExplicitHostIp = null
+                                webRtcAudioOnly = false
+                                showWebRtcVideoScreen = true
+                            },
+                            onRingRoomPeer = { peer, isVideo ->
+                                val outgoing = IntercomEngine.ringPeer(context, peer, isVideo)
+                                webRtcRemoteMode = false
+                                webRtcRoomSlug = outgoing.roomSlug
+                                webRtcExplicitHostIp = "127.0.0.1"
+                                webRtcAudioOnly = !isVideo
+                                showWebRtcVideoScreen = true
+                            },
+                            onOpenFamilySetup = { showFamilyOnboarding = true }
                         )
                     }
                     "Radar" -> {
+                        androidx.activity.compose.BackHandler { currentTab = "Chat" }
                         RadarScreen(
                             viewModel = viewModel,
                             onOpenDm = { peerId, peerName ->
@@ -738,6 +791,7 @@ fun MainChatScreen(
                         )
                     }
                     "Vault", "Arcade" -> {
+                        androidx.activity.compose.BackHandler { currentTab = "Chat" }
                         VaultAndToolsTab(
                             uiState = uiState,
                             viewModel = viewModel,
@@ -2505,6 +2559,63 @@ fun MainChatScreen(
                                 Text("Test", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
+                        // Zero-Drain Host Data Guard summary inside Internet Bridge popover
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF0B141B),
+                            border = BorderStroke(1.dp, Color(0xFF1F2C34)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "🛡️ Zero-Drain Data Guard",
+                                        color = WhatsAppGreen,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                    Text(
+                                        text = "${dataGuardState.usedKb} KB / ${dataGuardState.budgetCapMb} MB",
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(
+                                    text = "0 KB background OS leak on guests • Cap stops SIM spend automatically",
+                                    color = WhatsAppSubtleText,
+                                    fontSize = 11.sp
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(5, 15, 50).forEach { cap ->
+                                        val sel = dataGuardState.budgetCapMb == cap
+                                        Surface(
+                                            onClick = { CellularBridgeClient.setBudgetCapMb(cap) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (sel) WhatsAppGreen.copy(alpha = 0.2f) else Color(0xFF131C21),
+                                            border = BorderStroke(1.dp, if (sel) WhatsAppGreen else Color(0xFF26353E)),
+                                            modifier = Modifier.weight(1f).height(32.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    "${cap}MB",
+                                                    color = if (sel) WhatsAppGreen else Color(0xFFD1D7DB),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 },
                 confirmButton = {
@@ -2513,6 +2624,114 @@ fun MainChatScreen(
                     }
                 }
             )
+        }
+
+        // Full-Screen 10 kbps Voice + 25 KB Photo Visual Assist Studio Overlay
+        if (showVisualAssistScreen) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showVisualAssistScreen = false },
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = false
+                )
+            ) {
+                VisualAssistScreen(
+                    uiState = uiState,
+                    initialPeerName = visualAssistPeerName,
+                    onClose = { showVisualAssistScreen = false }
+                )
+            }
+        }
+
+        // Full-Screen Offline & Long-Distance WebRTC HD Video Room Overlay
+        if (showWebRtcVideoScreen) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = {
+                    IntercomEngine.cancelOutgoingCall()
+                    showWebRtcVideoScreen = false
+                },
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = false
+                )
+            ) {
+                WebRtcVideoCallScreen(
+                    uiState = uiState,
+                    initialRoomName = webRtcRoomSlug,
+                    initialRemoteMode = webRtcRemoteMode,
+                    explicitHostIp = webRtcExplicitHostIp,
+                    audioOnly = webRtcAudioOnly,
+                    onClose = {
+                        IntercomEngine.cancelOutgoingCall()
+                        showWebRtcVideoScreen = false
+                    }
+                )
+            }
+        }
+
+        // Full-Screen 1-Tap Incoming Room Call Overlay (Video / Voice)
+        val incomingRoomCall = intercomState.incomingCall
+        if (incomingRoomCall != null) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { IntercomEngine.declineIncomingCall(context) },
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = false
+                )
+            ) {
+                IncomingRoomRingOverlay(
+                    call = incomingRoomCall,
+                    onAccept = {
+                        val accepted = IntercomEngine.acceptIncomingCall(context)
+                        if (accepted != null) {
+                            webRtcRemoteMode = false
+                            webRtcRoomSlug = accepted.roomSlug
+                            webRtcExplicitHostIp = accepted.hostIp
+                            webRtcAudioOnly = !accepted.isVideo
+                            showWebRtcVideoScreen = true
+                        }
+                    },
+                    onDecline = {
+                        IntercomEngine.declineIncomingCall(context)
+                    }
+                )
+            }
+        }
+
+        // 15-Second First-Launch Family & Building Setup Sheet
+        if (showFamilyOnboarding) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showFamilyOnboarding = false },
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = false
+                )
+            ) {
+                FamilySetupOnboardingSheet(
+                    initialRoomLabel = intercomState.roomLabel,
+                    initialScenario = familyHubState.selectedScenario,
+                    initialHubEnabled = familyHubState.isHubModeEnabled,
+                    onCompleted = { scenario ->
+                        showFamilyOnboarding = false
+                        if (scenario == "home" || scenario == "hotel") {
+                            currentTab = "Calls"
+                        }
+                    },
+                    onDismiss = {
+                        FamilyHubManager.completeOnboarding(
+                            context = context,
+                            scenario = familyHubState.selectedScenario,
+                            roomLabel = intercomState.roomLabel,
+                            enableHub = familyHubState.isHubModeEnabled
+                        )
+                        showFamilyOnboarding = false
+                    }
+                )
+            }
         }
 
         if (showUnifiedConnectSheet) {
@@ -2616,6 +2835,58 @@ fun MainChatScreen(
                                     Text("Sync chat & files across any Wi-Fi or 5G network", color = WhatsAppSubtleText, fontSize = 11.5.sp)
                                 }
                                 Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFFB388FF))
+                            }
+                        }
+
+                        // Choice 4: Share AirChat APK Offline (0 MB Mobile Data — Solves BitChat's Download Problem)
+                        Surface(
+                            onClick = {
+                                showUnifiedConnectSheet = false
+                                try {
+                                    val srcApk = java.io.File(context.applicationInfo.sourceDir)
+                                    val cachedApk = java.io.File(context.cacheDir, "AirChat.apk")
+                                    srcApk.copyTo(cachedApk, overwrite = true)
+                                    val apkUri = androidx.core.content.FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        cachedApk
+                                    )
+                                    val hostIp = uiState.hotspotIp.ifBlank { com.aetherweb.app.NetworkUtils.getLocalIpAddress() }
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/vnd.android.package-archive"
+                                        putExtra(Intent.EXTRA_STREAM, apkUri)
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "Install AirChat offline (0 MB data) or download from http://$hostIp:8080/apk"
+                                        )
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share AirChat.apk Offline"))
+                                } catch (e: Exception) {
+                                    val hostIp = uiState.hotspotIp.ifBlank { "192.168.43.1" }
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Friend can download APK at http://$hostIp:8080/apk",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF1A252C),
+                            border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.InstallMobile, contentDescription = null, tint = Color(0xFFFFB74D), modifier = Modifier.size(24.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Share AirChat APK Offline (0 MB Data)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    Text("Send APK via Quick Share/Bluetooth or http://${uiState.hotspotIp.ifBlank { "192.168.43.1" }}:8080/apk", color = WhatsAppSubtleText, fontSize = 11.5.sp)
+                                }
+                                Icon(Icons.Default.Share, contentDescription = null, tint = Color(0xFFFFB74D), modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -3872,10 +4143,11 @@ fun ChatTab(
             itemsIndexed(
                 items = chronList.reversed(),
                 key = { index, msg -> "${msg.id}_${msg.timestamp}_$index" }
-            ) { _, msg ->
-                val chronIndex = chronList.indexOfFirst { it.id == msg.id }
+            ) { revIndex, msg ->
+                // O(1) index calculation instead of O(N^2) indexOfFirst scan on every rendered bubble
+                val chronIndex = chronList.lastIndex - revIndex
                 val prevMsg = if (chronIndex > 0) chronList[chronIndex - 1] else null
-                val nextMsg = if (chronIndex != -1 && chronIndex < chronList.lastIndex) chronList[chronIndex + 1] else null
+                val nextMsg = if (chronIndex in 0 until chronList.lastIndex) chronList[chronIndex + 1] else null
 
                 val isSystem = msg.senderName == "System" || msg.senderId == "System"
                 val isFirstInThread = if (isSystem) true else {
@@ -3945,8 +4217,8 @@ fun ChatTab(
             },
             onFilePick = { fileLauncher.launch("*/*") },
             onPollClick = { showPollBuilder = true },
-            onIdeClick = if (!uiState.isLiteMode && BuildConfig.FLAVOR != "lite") { { viewModel.setSharedMedia("ide", "", "local", 0) } } else null,
-            onWhiteboardClick = if (!uiState.isLiteMode && BuildConfig.FLAVOR != "lite") { { viewModel.setSharedMedia("canvas", "", "collaborative", 0) } } else null,
+            onIdeClick = null,
+            onWhiteboardClick = null,
             onGatewayClick = {
                 gatewayQueryInput = ""
                 activeGatewayDialogType = "ask"
@@ -4292,57 +4564,6 @@ fun VaultAndToolsTab(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Collapsible Developer & Studio Tools Accordion (kept out of the way of everyday file users)
-        var showDevToolsAccordion by remember { mutableStateOf(false) }
-        Surface(
-            onClick = { showDevToolsAccordion = !showDevToolsAccordion },
-            shape = RoundedCornerShape(14.dp),
-            color = cardBg,
-            border = BorderStroke(1.dp, borderColor),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Build, contentDescription = null, tint = Color(0xFFB388FF), modifier = Modifier.size(18.dp))
-                        Text("Workspace & Developer Tools", color = Color(0xFFE9EDEF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Icon(
-                        if (showDevToolsAccordion) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = "Toggle Tools",
-                        tint = WhatsAppSubtleText
-                    )
-                }
-                androidx.compose.animation.AnimatedVisibility(visible = showDevToolsAccordion) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { viewModel.setSharedMedia("canvas", "", "collaborative", 0) },
-                            modifier = Modifier.weight(1f).testTag("vault_board")
-                        ) {
-                            Icon(Icons.Default.Draw, contentDescription = null, tint = skyBlue, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Whiteboard", fontSize = 12.sp, color = Color.White)
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.setSharedMedia("ide", "", "local", 0) },
-                            modifier = Modifier.weight(1f).testTag("vault_studio")
-                        ) {
-                            Icon(Icons.Default.Code, contentDescription = null, tint = Color(0xFFB388FF), modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Code Studio", fontSize = 12.sp, color = Color.White)
                         }
                     }
                 }

@@ -40,19 +40,26 @@ object PortalCertManager {
 
     @Volatile
     private var cached: KeyStore? = null
+    @Volatile
+    private var cachedIps: Set<String> = emptySet()
 
-    /** Returns the (session-stable) in-memory PKCS12 keystore holding the portal cert. */
+    /** Returns the (session-stable) in-memory PKCS12 keystore holding the portal cert, refreshing if a new LAN IP appears. */
     @Synchronized
     fun getOrCreateKeyStore(hostIp: String): KeyStore {
-        cached?.let { return it }
-        val ks = generateSelfSigned(hostIp)
+        val cleanIp = hostIp.trim()
+        val needsRefresh = cleanIp.isNotBlank() && cleanIp != "127.0.0.1" && !cachedIps.contains(cleanIp)
+        if (!needsRefresh) {
+            cached?.let { return it }
+        }
+        val (ks, ips) = generateSelfSignedWithIps(cleanIp)
         cached = ks
+        cachedIps = ips
         return ks
     }
 
     fun keyStorePassword(): CharArray = KEYSTORE_PASSWORD
 
-    private fun generateSelfSigned(hostIp: String): KeyStore {
+    private fun generateSelfSignedWithIps(hostIp: String): Pair<KeyStore, Set<String>> {
         try {
             val kpg = KeyPairGenerator.getInstance("RSA")
             kpg.initialize(2048, SecureRandom())
@@ -126,8 +133,8 @@ object PortalCertManager {
             val ks = KeyStore.getInstance("PKCS12")
             ks.load(null, null)
             ks.setKeyEntry(KEY_ALIAS, keyPair.private, KEYSTORE_PASSWORD, arrayOf(cert))
-            Log.d(TAG, "Generated self-signed portal cert for $hostIp (valid 10y)")
-            return ks
+            Log.d(TAG, "Generated self-signed portal cert for $hostIp (${ips.size} SAN IPs, valid 10y)")
+            return Pair(ks, ips)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to generate portal cert", e)
             throw e

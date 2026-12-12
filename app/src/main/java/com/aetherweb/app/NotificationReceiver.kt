@@ -43,6 +43,7 @@ class NotificationReceiver : BroadcastReceiver() {
                 if (notifId != -1) {
                     NotificationHelper.cancelCallNotification(context)
                 }
+                IntercomEngine.declineIncomingCall(context)
                 CallManager.declineCall { payload ->
                     MeshNetworkManager.meshRouter.routeLocalMessage(payload)
                     MeshNetworkManager.webServerManager?.broadcastMessage(payload, MeshNetworkManager.localNodeId)

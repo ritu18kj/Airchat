@@ -88,7 +88,7 @@ class CryptoManager {
 
     companion object {
         private const val AES_ALGORITHM = "AES/GCM/NoPadding"
-        private const val RSA_ALGORITHM = "RSA/ECB/PKCS1Padding"
+        private const val RSA_ALGORITHM = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding"
         private const val GCM_TAG_LENGTH = 128
         private const val GCM_IV_LENGTH = 12
 

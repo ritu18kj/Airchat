@@ -63,6 +63,11 @@ object InternetRelayManager {
     private val _inboundRelayMessages = MutableSharedFlow<JSONObject>(extraBufferCapacity = 50)
     val inboundRelayMessages = _inboundRelayMessages.asSharedFlow()
 
+    private val _inboundVisualAssistPackets = MutableSharedFlow<JSONObject>(extraBufferCapacity = 128)
+    val inboundVisualAssistPackets = _inboundVisualAssistPackets.asSharedFlow()
+
+    @Volatile private var activeVisualAssistRoom: String? = null
+
     // Deduplication cache (message ID -> timestamp)
     private val seenMessageIds = ConcurrentHashMap<String, Long>()
     private const val DEDUP_EXPIRY_MS = 24 * 60 * 60 * 1000L // 24 hours
@@ -83,6 +88,7 @@ object InternetRelayManager {
         localMailboxId = computeMailboxHash(publicKey.ifEmpty { nodeId })
 
         Log.i(TAG, "Initialized Internet Relay. Local Mailbox ID: $localMailboxId")
+        CellularBridgeClient.init(context)
         registerNetworkCallback(context)
     }
 
@@ -152,7 +158,7 @@ object InternetRelayManager {
             .url(relayUrl)
             .header("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:120.0) MeshChat/1.0")
             .build()
-        activeWebSocket = client.newWebSocket(request, object : WebSocketListener() {
+        activeWebSocket = CellularBridgeClient.getOkHttpClient(client).newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 Log.i(TAG, "Connected to relay: $relayUrl")
                 _relayState.value = _relayState.value.copy(
@@ -165,6 +171,8 @@ object InternetRelayManager {
                 subscribeToMailbox(webSocket, localMailboxId)
                 // Also subscribe to broadcast emergency SOS alerts
                 subscribeToEmergencyChannel(webSocket)
+                // Re-subscribe to active 10 kbps Visual Assist room if open
+                activeVisualAssistRoom?.let { subscribeToVisualAssistWs(webSocket, it) }
                 // Drain any pending messages queued while offline
                 flushMuleQueue()
             }
@@ -249,6 +257,78 @@ object InternetRelayManager {
             Log.e(TAG, "Error subscribing to SOS channel", e)
         }
     }
+
+    fun joinVisualAssistRoom(roomCode: String) {
+        val clean = roomCode.trim()
+        if (clean.isEmpty()) return
+        activeVisualAssistRoom = clean
+        activeWebSocket?.let { subscribeToVisualAssistWs(it, clean) }
+    }
+
+    fun leaveVisualAssistRoom() {
+        val prev = activeVisualAssistRoom ?: return
+        activeVisualAssistRoom = null
+        try {
+            val closeJson = JSONArray().apply {
+                put("CLOSE")
+                put("sub_va_$prev")
+            }
+            activeWebSocket?.send(closeJson.toString())
+        } catch (_: Exception) {}
+    }
+
+    private fun subscribeToVisualAssistWs(ws: WebSocket, roomCode: String) {
+        try {
+            val subJson = JSONArray().apply {
+                put("REQ")
+                put("sub_va_$roomCode")
+                put(JSONObject().apply {
+                    put("kinds", JSONArray().apply { put(20045) }) // Ephemeral 10 kbps Visual Assist stream
+                    put("#r", JSONArray().apply { put("airva_$roomCode") })
+                    put("since", (System.currentTimeMillis() / 1000L) - 30)
+                })
+            }
+            ws.send(subJson.toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "Visual assist room subscribe error: ${e.message}")
+        }
+    }
+
+    fun publishVisualAssistPacket(roomCode: String, packetType: String, payload: String): Boolean {
+        val ws = activeWebSocket ?: return false
+        if (!_relayState.value.isRelayConnected) return false
+        return try {
+            val body = JSONObject().apply {
+                put("vaType", packetType)
+                put("from", localMailboxId)
+                put("room", roomCode)
+                put("d", payload)
+            }
+            val eventJson = JSONObject().apply {
+                put("id", UUID.randomUUID().toString().replace("-", ""))
+                put("pubkey", localMailboxId)
+                put("created_at", System.currentTimeMillis() / 1000L)
+                put("kind", 20045)
+                put("tags", JSONArray().apply {
+                    put(JSONArray().apply { put("r"); put("airva_$roomCode") })
+                })
+                put("content", body.toString())
+            }
+            val frame = JSONArray().apply {
+                put("EVENT")
+                put(eventJson)
+            }.toString()
+            val sent = ws.send(frame)
+            if (sent) {
+                CellularBridgeClient.recordServedBytes(frame.length.toLong(), isGuestRequest = false)
+            }
+            sent
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // End Visual Assist Room Relay Methods
 
     fun sendRemoteEnvelope(
         targetPublicKeyOrMailbox: String,
@@ -369,6 +449,17 @@ object InternetRelayManager {
 
         try {
             val envelope = JSONObject(trimmed)
+
+            // Fast-path real-time 10 kbps Visual Assist packets (AMR-NB voice / 25 KB photo / vector ink)
+            if (envelope.has("vaType")) {
+                val from = envelope.optString("from")
+                val room = envelope.optString("room")
+                if (from != localMailboxId && room == activeVisualAssistRoom) {
+                    _inboundVisualAssistPackets.tryEmit(envelope)
+                }
+                return
+            }
+
             val msgId = envelope.optString("msgId")
             val toMailbox = envelope.optString("toMailbox")
             val fromMailbox = envelope.optString("fromMailbox")

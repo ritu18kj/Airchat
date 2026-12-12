@@ -80,9 +80,26 @@ class MainActivity : ComponentActivity() {
         isAppInForeground = false
     }
 
+    private fun applyLockscreenCallFlagsIfNeeded(intent: Intent?) {
+        val isCallOpen = intent?.getStringExtra("CALL_ACTION") == "OPEN" || IntercomEngine.state.value.incomingCall != null
+        if (isCallOpen) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            } else {
+                @Suppress("DEPRECATION")
+                window.addFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                )
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyLockscreenCallFlagsIfNeeded(intent)
     }
 
     private val viewModel: MeshViewModel by viewModels()
@@ -90,6 +107,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class, ExperimentalPermissionsApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyLockscreenCallFlagsIfNeeded(intent)
         // bitchat parity: stable mesh identity across restarts (idempotent)
         com.aetherweb.app.MeshNetworkManager.initPersistentIdentity(this)
         CallManager.init(this)
@@ -202,7 +220,8 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.foundation.layout.Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
                         MainChatScreen(
                             viewModel = viewModel,
-                            onLaunchLocationPermission = { permissionsState.launchMultiplePermissionRequest() }
+                            onLaunchLocationPermission = { permissionsState.launchMultiplePermissionRequest() },
+                            deferOnboarding = showPermRationale
                         )
                         CallScreenOverlay(
                             sendMessage = { payload ->

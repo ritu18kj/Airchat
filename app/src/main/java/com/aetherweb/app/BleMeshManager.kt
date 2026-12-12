@@ -89,9 +89,10 @@ class BleMeshManager(
 
     // Windows >= 30s total cycle prevent Android 7-16 AppScanStats from triggering SCAN_FAILED_SCANNING_TOO_FREQUENTLY (max 5 starts / 30s)
     enum class BleDutyCycle(val scanWindowMs: Long, val scanRestMs: Long, val label: String) {
-        HIGH_ACTIVITY(28000L, 2500L, "High Discovery (92% Duty)"),
-        BALANCED(22000L, 8500L, "Balanced Adaptive (72% Duty)"),
+        HIGH_ACTIVITY(28000L, 2500L, "SOS Boost (92% Duty)"),
+        BALANCED(22000L, 8500L, "Active Mesh (72% Duty)"),
         ECO_SAVER(10000L, 22000L, "Battery Saver (31% Duty)"),
+        ECO_STANDBY(5000L, 45000L, "Eco Standby (10% Duty)"),
         CONTINUOUS(0L, 0L, "Continuous Low Latency (100% Duty)")
     }
 
@@ -121,18 +122,22 @@ class BleMeshManager(
             val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 100) ?: 100
             val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
             if (level * 100 / scale.coerceAtLeast(1) < 20) {
-                setDutyCycleMode(BleDutyCycle.ECO_SAVER)
+                setDutyCycleMode(BleDutyCycle.ECO_STANDBY)
             }
         } catch (e: Exception) { }
 
         throttleReceiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
                 when (intent?.action) {
-                    android.content.Intent.ACTION_SCREEN_OFF -> setDutyCycleMode(BleDutyCycle.ECO_SAVER)
+                    android.content.Intent.ACTION_SCREEN_OFF -> {
+                        if (currentDutyCycle != BleDutyCycle.ECO_STANDBY) {
+                            setDutyCycleMode(BleDutyCycle.ECO_SAVER)
+                        }
+                    }
                     android.content.Intent.ACTION_SCREEN_ON -> {
                         if (currentDutyCycle == BleDutyCycle.ECO_SAVER) setDutyCycleMode(BleDutyCycle.BALANCED)
                     }
-                    android.content.Intent.ACTION_BATTERY_LOW -> setDutyCycleMode(BleDutyCycle.ECO_SAVER)
+                    android.content.Intent.ACTION_BATTERY_LOW -> setDutyCycleMode(BleDutyCycle.ECO_STANDBY)
                     android.content.Intent.ACTION_BATTERY_OKAY -> {
                         if (currentDutyCycle == BleDutyCycle.ECO_SAVER) setDutyCycleMode(BleDutyCycle.BALANCED)
                     }

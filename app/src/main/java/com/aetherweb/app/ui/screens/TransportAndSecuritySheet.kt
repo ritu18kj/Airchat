@@ -27,7 +27,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aetherweb.app.BleMeshManager
+import com.aetherweb.app.CellularBridgeClient
 import com.aetherweb.app.MeshState
 import com.aetherweb.app.MeshStorageManager
 import com.aetherweb.app.MeshViewModel
@@ -59,12 +61,15 @@ fun TransportAndSecuritySheet(
     }
     var showAdvanced by remember { mutableStateOf(false) }
 
-    val isEcoActive = uiState.bleDutyCycleLabel.contains("Saver") || uiState.bleDutyCycleLabel.contains("10%")
-    // 0 = Normal, 1 = Eco, 2 = Sleep
+    val dataGuard by CellularBridgeClient.guardState.collectAsStateWithLifecycle()
+    val isEcoActive = uiState.bleDutyCycleLabel.contains("Standby") || uiState.bleDutyCycleLabel.contains("Saver") || uiState.bleDutyCycleLabel.contains("10%")
+    val isSosBoostActive = uiState.bleDutyCycleLabel.contains("SOS") || uiState.bleDutyCycleLabel.contains("92%")
+    // 0 = Eco Standby (10%), 1 = Active Mesh, 2 = SOS Boost, 3 = Sleep
     val activePowerMode = when {
-        uiState.isAppSleeping -> 2
-        isEcoActive -> 1
-        else -> 0
+        uiState.isAppSleeping -> 3
+        isEcoActive -> 0
+        isSosBoostActive -> 2
+        else -> 1
     }
 
     androidx.compose.ui.window.Dialog(
@@ -140,7 +145,7 @@ fun TransportAndSecuritySheet(
                     }
                 }
 
-                // 1. Power Mode: 3-Way Pill (Normal · Eco · Sleep)
+                // 1. Battery-Safe Radio Mode (Eco 10% · Active · SOS · Sleep)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -159,19 +164,28 @@ fun TransportAndSecuritySheet(
                         ) {
                             Icon(
                                 when (activePowerMode) {
-                                    2 -> Icons.Default.Bedtime
-                                    1 -> Icons.Default.BatterySaver
+                                    3 -> Icons.Default.Bedtime
+                                    0 -> Icons.Default.BatterySaver
+                                    2 -> Icons.Default.Sensors
                                     else -> Icons.Default.Bolt
                                 },
                                 contentDescription = null,
                                 tint = when (activePowerMode) {
-                                    2 -> Color(0xFF9FA8DA)
-                                    1 -> WhatsAppGreen
+                                    3 -> Color(0xFF9FA8DA)
+                                    0 -> WhatsAppGreen
+                                    2 -> Color(0xFFFF5252)
                                     else -> skyBlue
                                 },
                                 modifier = Modifier.size(20.dp)
                             )
-                            Text("Power Mode", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Standby Radio Mode", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = if (uiState.isAppSleeping) "All mesh radios OFF" else uiState.bleDutyCycleLabel,
+                                    color = WhatsAppSubtleText,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
 
                         Surface(
@@ -185,9 +199,10 @@ fun TransportAndSecuritySheet(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 listOf(
-                                    Triple(0, "Normal", WhatsAppGreen),
-                                    Triple(1, "Eco", Color(0xFF38BDF8)),
-                                    Triple(2, "Sleep", Color(0xFF9FA8DA))
+                                    Triple(0, "Eco 10%", WhatsAppGreen),
+                                    Triple(1, "Active", skyBlue),
+                                    Triple(2, "SOS", Color(0xFFFF5252)),
+                                    Triple(3, "Sleep", Color(0xFF9FA8DA))
                                 ).forEach { (modeIdx, label, accent) ->
                                     val selected = activePowerMode == modeIdx
                                     Surface(
@@ -195,13 +210,17 @@ fun TransportAndSecuritySheet(
                                             when (modeIdx) {
                                                 0 -> {
                                                     if (uiState.isAppSleeping) viewModel.toggleAppSleep()
-                                                    viewModel.setBleDutyCycle(BleMeshManager.BleDutyCycle.BALANCED)
+                                                    viewModel.setBleDutyCycle(BleMeshManager.BleDutyCycle.ECO_STANDBY)
                                                 }
                                                 1 -> {
                                                     if (uiState.isAppSleeping) viewModel.toggleAppSleep()
-                                                    viewModel.setBleDutyCycle(BleMeshManager.BleDutyCycle.ECO_SAVER)
+                                                    viewModel.setBleDutyCycle(BleMeshManager.BleDutyCycle.BALANCED)
                                                 }
                                                 2 -> {
+                                                    if (uiState.isAppSleeping) viewModel.toggleAppSleep()
+                                                    viewModel.setBleDutyCycle(BleMeshManager.BleDutyCycle.HIGH_ACTIVITY)
+                                                }
+                                                3 -> {
                                                     if (!uiState.isAppSleeping) viewModel.toggleAppSleep()
                                                 }
                                             }
@@ -210,19 +229,112 @@ fun TransportAndSecuritySheet(
                                         color = if (selected) accent else Color.Transparent,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .heightIn(min = 36.dp)
+                                            .heightIn(min = 38.dp)
                                             .testTag("power_mode_$label")
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Text(
                                                 text = label,
-                                                fontSize = 12.sp,
+                                                fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (selected) Color.Black else Color(0xFFD1D7DB)
+                                                color = if (selected) Color.Black else Color(0xFFD1D7DB),
+                                                maxLines = 1
                                             )
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // 1B. Zero-Drain Cellular Bridge & Host Data Guard
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardBg),
+                    border = BorderStroke(1.dp, if (dataGuard.isPausedByBudget) Color(0xFFFF5252).copy(alpha = 0.55f) else dividerColor)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = if (dataGuard.isBridgeEnabled && !dataGuard.isPausedByBudget) WhatsAppGreen else Color(0xFFFFAB40),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text("Zero-Drain Host Data Guard", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = "${dataGuard.usedKb} KB shared / ${dataGuard.budgetCapMb} MB cap • 0 KB OS drain",
+                                        color = WhatsAppSubtleText,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = dataGuard.isBridgeEnabled,
+                                onCheckedChange = { CellularBridgeClient.setBridgeEnabled(it) },
+                                modifier = Modifier.testTag("host_data_guard_switch")
+                            )
+                        }
+
+                        LinearProgressIndicator(
+                            progress = { dataGuard.usageFraction },
+                            color = if (dataGuard.isPausedByBudget) Color(0xFFFF5252) else WhatsAppGreen,
+                            trackColor = Color(0xFF1F2C34),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(5, 15, 50).forEach { capMb ->
+                                val selected = dataGuard.budgetCapMb == capMb
+                                Surface(
+                                    onClick = { CellularBridgeClient.setBudgetCapMb(capMb) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) WhatsAppGreen.copy(alpha = 0.2f) else Color(0xFF0B141B),
+                                    border = BorderStroke(1.dp, if (selected) WhatsAppGreen else dividerColor),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 36.dp)
+                                        .testTag("data_guard_cap_${capMb}mb")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "$capMb MB",
+                                            color = if (selected) WhatsAppGreen else Color(0xFFD1D7DB),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            TextButton(
+                                onClick = { CellularBridgeClient.resetSessionCounters() },
+                                modifier = Modifier.testTag("data_guard_reset_btn")
+                            ) {
+                                Text("Reset", color = skyBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

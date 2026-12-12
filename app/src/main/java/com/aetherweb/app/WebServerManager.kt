@@ -76,6 +76,14 @@ class WebServerManager(
     private val newMessagesFlow = MutableSharedFlow<WebMessage>(extraBufferCapacity = 100)
 
     private val activeWebSockets = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArraySet<io.ktor.server.websocket.WebSocketServerSession>>()
+    private val assistWebViewerSockets = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private data class RtcPeerSession(
+        val peerId: String,
+        val name: String,
+        val session: io.ktor.server.websocket.WebSocketServerSession
+    )
+    private val rtcRooms = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, RtcPeerSession>>()
 
     fun hasActiveClients(): Boolean {
         return activeWebSockets.values.any { it.isNotEmpty() }
@@ -430,6 +438,205 @@ class WebServerManager(
                             )
                         } catch (e: Exception) {
                             call.respondText("Error downloading Desktop Dock: ${e.message}", status = io.ktor.http.HttpStatusCode.InternalServerError)
+                        }
+                    }
+                    val serveOfflineApk: suspend (io.ktor.server.application.ApplicationCall) -> Unit = { call ->
+                        try {
+                            val apkFile = java.io.File(this@WebServerManager.context.applicationInfo.sourceDir)
+                            if (apkFile.exists()) {
+                                call.response.header("Access-Control-Allow-Origin", "*")
+                                call.response.header(
+                                    io.ktor.http.HttpHeaders.ContentDisposition,
+                                    "attachment; filename=\"AirChat.apk\""
+                                )
+                                call.respondFile(apkFile)
+                            } else {
+                                call.respondText("APK file not found on device", status = io.ktor.http.HttpStatusCode.NotFound)
+                            }
+                        } catch (e: Exception) {
+                            call.respondText("Error serving APK: ${e.message}", status = io.ktor.http.HttpStatusCode.InternalServerError)
+                        }
+                    }
+                    get("/apk") { serveOfflineApk(call) }
+                    get("/download-apk") { serveOfflineApk(call) }
+                    get("/assist") {
+                        call.respondText(
+                            VisualAssistWebPortal.buildAssistHtml(
+                                hostName = MeshNetworkManager.uiState.value.localUserName.ifBlank { "AirChat Host" }
+                            ),
+                            io.ktor.http.ContentType.Text.Html
+                        )
+                    }
+                    get("/call") {
+                        call.respondText(
+                            VisualAssistWebPortal.buildAssistHtml(
+                                hostName = MeshNetworkManager.uiState.value.localUserName.ifBlank { "AirChat Host" }
+                            ),
+                            io.ktor.http.ContentType.Text.Html
+                        )
+                    }
+                    webSocket("/ws-assist") {
+                        val activeCount = assistWebViewerSockets.incrementAndGet()
+                        VisualAssistEngine.updateConnectedWebViewers(activeCount)
+                        try {
+                            // Instant catch-up of current 25 KB photo + strokes for late-joining browser viewers
+                            VisualAssistEngine.exportCatchupEvents().forEach { catchupJson ->
+                                send(io.ktor.websocket.Frame.Text(catchupJson))
+                            }
+                            val streamJob = launch {
+                                VisualAssistEngine.outboundWebEvents.collect { eventJson ->
+                                    try {
+                                        send(io.ktor.websocket.Frame.Text(eventJson))
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                            for (frame in incoming) {
+                                if (frame is io.ktor.websocket.Frame.Text) {
+                                    VisualAssistEngine.onBrowserClientMessage(frame.readText())
+                                }
+                            }
+                            streamJob.cancel()
+                        } catch (_: Exception) {
+                        } finally {
+                            val remaining = assistWebViewerSockets.decrementAndGet().coerceAtLeast(0)
+                            VisualAssistEngine.updateConnectedWebViewers(remaining)
+                        }
+                    }
+                    // Offline & Cross-OS HD WebRTC P2P Video Room (r-offcall + MiroTalk signaling-only pattern)
+                    get("/video") {
+                        call.respondText(
+                            WebRtcVideoPortal.buildVideoRoomHtml(
+                                defaultHostName = IntercomEngine.state.value.roomLabel
+                                    .ifBlank { MeshNetworkManager.uiState.value.localUserName.ifBlank { "AirChat Room" } }
+                            ),
+                            io.ktor.http.ContentType.Text.Html
+                        )
+                    }
+                    webSocket("/ws-rtc") {
+                        val roomId = call.request.queryParameters["room"]?.ifBlank { "home" } ?: "home"
+                        val peerId = call.request.queryParameters["id"]?.ifBlank { java.util.UUID.randomUUID().toString().take(8) }
+                            ?: java.util.UUID.randomUUID().toString().take(8)
+                        val peerName = call.request.queryParameters["name"]?.ifBlank { "Room Peer" } ?: "Room Peer"
+                        val roomMap = rtcRooms.computeIfAbsent(roomId) { java.util.concurrent.ConcurrentHashMap() }
+                        val existingPeers = roomMap.values.map { p ->
+                            org.json.JSONObject().apply { put("id", p.peerId); put("name", p.name) }
+                        }
+                        roomMap[peerId] = RtcPeerSession(peerId, peerName, this)
+                        try {
+                            // Send current room peer roster to the joiner
+                            val rosterJson = org.json.JSONObject().apply {
+                                put("type", "peers")
+                                put("peers", org.json.JSONArray(existingPeers))
+                            }.toString()
+                            send(io.ktor.websocket.Frame.Text(rosterJson))
+
+                            for (frame in incoming) {
+                                if (frame is io.ktor.websocket.Frame.Text) {
+                                    val raw = frame.readText()
+                                    val msg = try { org.json.JSONObject(raw) } catch (_: Exception) { continue }
+                                    val targetId = msg.optString("to")
+                                    if (targetId.isNotBlank()) {
+                                        roomMap[targetId]?.session?.let { targetSession ->
+                                            try { targetSession.send(io.ktor.websocket.Frame.Text(raw)) } catch (_: Exception) {}
+                                        }
+                                    } else {
+                                        roomMap.values.forEach { peer ->
+                                            if (peer.peerId != peerId) {
+                                                try { peer.session.send(io.ktor.websocket.Frame.Text(raw)) } catch (_: Exception) {}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            roomMap.remove(peerId)
+                            val leaveJson = org.json.JSONObject().apply {
+                                put("type", "leave")
+                                put("from", peerId)
+                            }.toString()
+                            roomMap.values.forEach { peer ->
+                                try { peer.session.send(io.ktor.websocket.Frame.Text(leaveJson)) } catch (_: Exception) {}
+                            }
+                            if (roomMap.isEmpty()) rtcRooms.remove(roomId)
+                        }
+                    }
+                    // Standalone downloadable HTML5 Browser Video Call file (works serverless anywhere with 6-digit PIN)
+                    get("/download-video-call") {
+                        try {
+                            call.response.header("Access-Control-Allow-Origin", "*")
+                            call.response.header(
+                                io.ktor.http.HttpHeaders.ContentDisposition,
+                                "attachment; filename=\"AirChat-Video-Call.html\""
+                            )
+                            call.respondText(
+                                WebRtcVideoPortal.buildVideoRoomHtml(
+                                    defaultHostName = IntercomEngine.state.value.roomLabel
+                                        .ifBlank { MeshNetworkManager.uiState.value.localUserName.ifBlank { "Browser Peer" } },
+                                    standaloneRemoteOnly = true
+                                ),
+                                io.ktor.http.ContentType.Text.Html
+                            )
+                        } catch (e: Exception) {
+                            call.respondText("Error exporting video call: ${e.message}", status = io.ktor.http.HttpStatusCode.InternalServerError)
+                        }
+                    }
+                    // Bidirectional Browser <-> Android 3-Floor Intercom Bridge
+                    webSocket("/ws-intercom") {
+                        val guestName = call.request.queryParameters["name"]?.take(28)?.ifBlank { "Browser" } ?: "Browser"
+                        val txJob = launch {
+                            IntercomEngine.outboundWebIntercom.collect { pttJson ->
+                                try {
+                                    send(io.ktor.websocket.Frame.Text(pttJson))
+                                } catch (_: Exception) {}
+                            }
+                        }
+                        try {
+                            for (frame in incoming) {
+                                if (frame is io.ktor.websocket.Frame.Text) {
+                                    val obj = try { org.json.JSONObject(frame.readText()) } catch (_: Exception) { continue }
+                                    if (obj.optString("t") == "ptt") {
+                                        val d = obj.optString("d")
+                                        val room = obj.optString("room", guestName).ifBlank { guestName }
+                                        if (d.isNotEmpty()) {
+                                            IntercomEngine.injectBrowserIntercomPcm8(room, d)
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            txJob.cancel()
+                        }
+                    }
+                    // One-SIM Family Hub Endpoints (metered & capped by CellularBridgeClient Host Data Guard)
+                    post("/api/hub/send") {
+                        try {
+                            val obj = org.json.JSONObject(call.receiveText())
+                            val topic = obj.optString("topic", "")
+                            val body = obj.optString("body", "")
+                            val (ok, msg) = withContext(Dispatchers.IO) {
+                                FamilyHubManager.handleHubSendRequest(topic, body)
+                            }
+                            call.respondText(
+                                org.json.JSONObject().apply { put("ok", ok); put("message", msg) }.toString(),
+                                io.ktor.http.ContentType.Application.Json,
+                                if (ok) io.ktor.http.HttpStatusCode.OK else io.ktor.http.HttpStatusCode.TooManyRequests
+                            )
+                        } catch (e: Exception) {
+                            call.respondText("{\"ok\":false,\"message\":\"Bad hub request\"}", io.ktor.http.ContentType.Application.Json, io.ktor.http.HttpStatusCode.BadRequest)
+                        }
+                    }
+                    get("/api/hub/poll") {
+                        val topic = call.request.queryParameters["topic"] ?: ""
+                        val since = call.request.queryParameters["since"] ?: "20s"
+                        val (ok, body) = withContext(Dispatchers.IO) {
+                            FamilyHubManager.handleHubPollRequest(topic, since)
+                        }
+                        if (ok) {
+                            call.respondText(body, io.ktor.http.ContentType.Text.Plain)
+                        } else {
+                            call.respondText(body, io.ktor.http.ContentType.Text.Plain, io.ktor.http.HttpStatusCode.ServiceUnavailable)
                         }
                     }
                     options("/{...}") {

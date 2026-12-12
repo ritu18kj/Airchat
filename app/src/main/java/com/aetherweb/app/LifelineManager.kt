@@ -84,6 +84,7 @@ object LifelineManager {
      * Does NOT call bindProcessToNetwork, so local Wi-Fi sockets and other apps are 100% unaffected.
      */
     fun ensureCellularKeepAlive(context: Context) {
+        CellularBridgeClient.init(context)
         if (cellularCallbackRegistered) return
         try {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
@@ -196,7 +197,9 @@ object LifelineManager {
         } finally {
             try { reader.close() } catch (_: Exception) {}
         }
-        return sb.toString().trim()
+        val result = sb.toString().trim()
+        CellularBridgeClient.recordServedBytes(result.toByteArray(Charsets.UTF_8).size.toLong(), isGuestRequest = true)
+        return result
     }
 
     fun quantizePromptForLowSignal(rawQuery: String): String =
@@ -540,6 +543,18 @@ object LifelineManager {
                         return@launch
                     }
                 }
+            }
+
+            // Host Data Guard enforcement for guest bridge requests
+            if (!isLocalOrigin && !CellularBridgeClient.canServeGuestBridge()) {
+                val guard = CellularBridgeClient.guardState.value
+                val reason = if (!guard.isBridgeEnabled) {
+                    "🛡️ *Host Data Guard:* Guest internet bridge is paused by host."
+                } else {
+                    "🛡️ *Host Data Guard:* Session cap (${guard.budgetCapMb} MB) reached. Local offline chat & cache remain active."
+                }
+                postGatewayReplyToRoom(context, reason)
+                return@launch
             }
 
             // Stage 3: Check Cellular / Wi-Fi Internet Interface for 1-2 Bar Micro-Packet Race
@@ -1237,10 +1252,11 @@ object LifelineManager {
     fun loadOrInitSavedPin(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(CLOUD_PREFS, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_SAVED_PIN, null)?.trim()
-        if (!existing.isNullOrBlank() && existing.length >= 4) {
+        if (!existing.isNullOrBlank() && existing.length >= 4 && existing != "482910") {
             return existing
         }
-        val generated = String.format("%06d", (100000..999999).random())
+        val secureRandom = java.security.SecureRandom()
+        val generated = String.format("%06d", 100000 + secureRandom.nextInt(900000))
         prefs.edit().putString(KEY_SAVED_PIN, generated).apply()
         return generated
     }
@@ -1315,6 +1331,17 @@ object LifelineManager {
                         }
                     }
                 } catch (e: Exception) {
+                    if (FamilyHubManager.state.value.hasDiscoveredLocalHub) {
+                        val polled = FamilyHubManager.pollViaDiscoveredHub(topic, "25s")
+                        polled?.lineSequence()?.forEach { rawLine ->
+                            val clean = rawLine.trim()
+                            if (clean.startsWith("{")) {
+                                handleCloudBridgeLine(context, clean)
+                            }
+                        }
+                        delay(2000L)
+                        continue
+                    }
                     Log.w(TAG, "Cloud Bridge stream reconnecting: ${e.message}")
                 }
                 delay(3000L)
@@ -1716,37 +1743,40 @@ object LifelineManager {
             if (!seenCloudMsgIds.add(msgId)) return
         }
         scope.launch {
+            val relayBase = loadOrInitRelayBaseUrl(context)
+            val topic = "airchat_room_$activeCloudPin"
+            val currentLanIp = NetworkUtils.getWifiIp() ?: NetworkUtils.getLocalIpAddress()
+            val jsonBody = JSONObject().apply {
+                put("id", msgId)
+                put("senderId", senderId)
+                put("nodeId", senderId)
+                put("senderName", senderName)
+                put("sender", senderName)
+                put("message", text)
+                put("text", text)
+                if (currentLanIp.isNotBlank() && currentLanIp != "127.0.0.1") {
+                    put("localLanIp", currentLanIp)
+                    put("localPort", 8080)
+                }
+                put("ts", System.currentTimeMillis())
+            }.toString()
+            var publishedDirect = false
             try {
-                val relayBase = loadOrInitRelayBaseUrl(context)
-                val topic = "airchat_room_$activeCloudPin"
                 val url = URL("$relayBase/$topic")
                 val conn = openInternetConnection(context, url)
                 conn.requestMethod = "POST"
                 conn.doOutput = true
-                val currentLanIp = NetworkUtils.getWifiIp() ?: NetworkUtils.getLocalIpAddress()
-                // Include both APK fields (senderName/message), Web Portal fields (sender/text), and localLanIp for auto-discovery
-                val jsonBody = JSONObject().apply {
-                    put("id", msgId)
-                    put("senderId", senderId)
-                    put("nodeId", senderId)
-                    put("senderName", senderName)
-                    put("sender", senderName)
-                    put("message", text)
-                    put("text", text)
-                    if (currentLanIp.isNotBlank() && currentLanIp != "127.0.0.1") {
-                        put("localLanIp", currentLanIp)
-                        put("localPort", 8080)
-                    }
-                    put("ts", System.currentTimeMillis())
-                }.toString()
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                     writer.write(jsonBody)
                     writer.flush()
                 }
-                conn.responseCode
+                publishedDirect = conn.responseCode in 200..299
                 conn.disconnect()
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to publish message to Cloud Bridge: ${e.message}")
+                Log.w(TAG, "Direct Cloud Bridge unavailable, checking local Family SIM Hub: ${e.message}")
+            }
+            if (!publishedDirect && FamilyHubManager.state.value.hasDiscoveredLocalHub) {
+                FamilyHubManager.publishViaDiscoveredHub(topic, jsonBody)
             }
         }
     }

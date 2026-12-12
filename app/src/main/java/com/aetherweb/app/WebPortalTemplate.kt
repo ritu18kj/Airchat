@@ -16,7 +16,7 @@ object WebPortalTemplate {
     fun getHtml(isLite: Boolean = false, saltHex: String = ""): String {
         // Tier-2 "Seed": lite flavor serves a chat-only portal (no voice, games, IDE).
         // Tier-2 "Seed": lite flavor serves a chat-only portal (no voice, games, IDE).
-        val voiceBtnHtml = if (isLite) "" else """<button class="action-btn voice-btn" onclick="toggleVoicePanel()" id="voice-btn" title="Mesh Walkie-Talkie">📻 <span class="voice-label">Walkie-Talkie</span></button>"""
+        val voiceBtnHtml = if (isLite) "" else """<button class="action-btn voice-btn" onclick="window.open('https://' + location.hostname + ':${PortalCertManager.HTTPS_PORT}/video?mode=local&room=home', '_blank')" id="video-call-btn" title="Offline HD Video Call">📹 <span class="voice-label">Video</span></button><button class="action-btn voice-btn" onclick="toggleVoicePanel()" id="voice-btn" title="Mesh Walkie-Talkie">📻 <span class="voice-label">Walkie-Talkie</span></button>"""
         // Both APKs on the web: full flavor serves its own APK + the bundled lite seed;
         // lite flavor serves itself (it IS the lite app).
         val apkButtonsHtml = """<button class="action-btn green" onclick="openApkModal()" title="Download Android App">📥 Get App</button>"""
