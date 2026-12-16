@@ -218,6 +218,12 @@ class WifiSocketManager(
         }
     }
 
+    fun connectToManualPeerIp(ip: String) {
+        val cleanIp = ip.trim()
+        if (cleanIp.isBlank()) return
+        connectToPeer(cleanIp, TCP_PORT, allowLoopback = false, connectTimeoutMs = 3000)
+    }
+
     /**
      * Triggers an immediate gateway + /24 subnet discovery probe (e.g. when Wi-Fi IP changes or permissions are granted).
      */
@@ -276,9 +282,9 @@ class WifiSocketManager(
                         }
                     }
 
-                    // 4. Bounded async /24 TCP port-8888 sweep every 20s when isolated routers/Windows Hotspots drop UDP broadcast
+                    // 4. Gentle bounded async /24 TCP port-8888 sweep every 90s when routers drop UDP broadcast (zero Wi-Fi stutter)
                     val now = System.currentTimeMillis()
-                    if (activeConnections.isEmpty() && now - lastSubnetSweepMs > 20_000L) {
+                    if (activeConnections.isEmpty() && now - lastSubnetSweepMs > 90_000L) {
                         lastSubnetSweepMs = now
                         scope.launch {
                             val wifiNet = NetworkUtils.findWifiNetwork(context)

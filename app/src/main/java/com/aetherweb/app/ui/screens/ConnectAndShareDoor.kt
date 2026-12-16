@@ -170,9 +170,9 @@ fun ConnectAndShareDoor(
                 // 3. Hero QR Card (Front & Center — Zero Paragraphs)
                 if (selectedMode == 0) {
                     val targetUrl = if (laptopQrIsDock) {
-                        "http://$activeLanIp:8080/desktop-dock"
-                    } else {
                         "http://$activeLanIp:8080"
+                    } else {
+                        "http://$activeLanIp:8080/download-apk"
                     }
 
                     Card(
@@ -201,12 +201,12 @@ fun ConnectAndShareDoor(
                                 FilterChip(
                                     selected = laptopQrIsDock,
                                     onClick = { laptopQrIsDock = true },
-                                    label = { Text("Drop Tile", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                    label = { Text("Side-Rail Portal", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                                 )
                                 FilterChip(
                                     selected = !laptopQrIsDock,
                                     onClick = { laptopQrIsDock = false },
-                                    label = { Text("WebChat", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                    label = { Text("Seed APK Offline", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                                 )
                             }
 
@@ -298,43 +298,6 @@ fun ConnectAndShareDoor(
                                         }
                                     }
                                 }
-                            }
-
-                            HorizontalDivider(color = borderStrokeColor)
-
-                            // Compact 1-Line PIN + 5G Bridge Switch
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Default.Public, contentDescription = null, tint = if (uiState.isCloudBridgeEnabled) skyBlue else WhatsAppSubtleText, modifier = Modifier.size(18.dp))
-                                    Text("5G PIN", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    Surface(
-                                        color = Color(0xFF1F2C34),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.clickable {
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("AirChat PIN", displayPin))
-                                            Toast.makeText(context, "PIN $displayPin copied", Toast.LENGTH_SHORT).show()
-                                        }
-                                    ) {
-                                        Text(
-                                            text = formattedPin,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Bold,
-                                            color = WhatsAppGreen,
-                                            fontSize = 13.sp,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                                Switch(
-                                    checked = uiState.isCloudBridgeEnabled,
-                                    onCheckedChange = { enabled ->
-                                        viewModel.toggleCloudBridge(enabled = enabled, customPin = displayPin)
-                                    }
-                                )
                             }
                         }
                     }

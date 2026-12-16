@@ -131,18 +131,24 @@ fun IntercomWalkieCard(
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(
-                                text = "Intercom • ${intercom.roomLabel}",
+                                text = "Walkie-Talkie • ${intercom.roomLabel}",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Icon(Icons.Default.Edit, contentDescription = "Rename Room", tint = WhatsAppSubtleText, modifier = Modifier.size(13.dp))
+                            if (intercom.roomPasscode.isNotBlank()) {
+                                Icon(Icons.Default.Lock, contentDescription = "Passcode Locked", tint = WhatsAppGreen, modifier = Modifier.size(13.dp))
+                            }
+                            if (intercom.isHeadsetConnected) {
+                                Icon(Icons.Default.Headphones, contentDescription = "Headset Connected", tint = Color(0xFF38BDF8), modifier = Modifier.size(13.dp))
+                            }
+                            Icon(Icons.Default.Edit, contentDescription = "Rename Device", tint = WhatsAppSubtleText, modifier = Modifier.size(13.dp))
                         }
                         Text(
-                            text = if (intercom.peers.isEmpty()) "Same Wi-Fi router or hotspot • ₹0 SIM"
-                            else "${intercom.peers.size} room${if (intercom.peers.size == 1) "" else "s"} ready across floors",
+                            text = if (intercom.peers.isEmpty()) "Local Wi-Fi LAN & Hotspot • Zero cloud"
+                            else "${intercom.peers.size} device${if (intercom.peers.size == 1) "" else "s"} ready on local Wi-Fi",
                             color = WhatsAppSubtleText,
                             fontSize = 11.5.sp,
                             maxLines = 1
@@ -209,7 +215,7 @@ fun IntercomWalkieCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (peer.isHub) Color(0xFF38BDF8) else WhatsAppGreen))
+                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(WhatsAppGreen))
                             Text(
                                 text = peer.roomLabel,
                                 color = if (selected) Color.White else Color(0xFFD1D7DB),

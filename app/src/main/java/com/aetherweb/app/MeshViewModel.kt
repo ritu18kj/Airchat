@@ -197,19 +197,13 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         }
         // Load persisted 6-Digit Room PIN immediately so UI never shows an empty or random ephemeral PIN
         val savedPin = LifelineManager.loadOrInitSavedPin(application)
-        val wasCloudBridgeOn = LifelineManager.wasCloudBridgeEnabled(application)
         MeshNetworkManager.initializeWebSessionKeys(regenerate = false, context = application, customPin = savedPin)
-        if (wasCloudBridgeOn && !wasSleeping) {
-            LifelineManager.startCloudBridge(application, savedPin)
-        }
         // Phase 3: watch for the mesh coming back after an outage — flush queued
         // PENDING messages so nothing typed while "walking away" is ever lost.
         viewModelScope.launch {
             var hadPeers = false
             MeshNetworkManager._uiState.collect { state ->
-                val hasPeers = state.knownUsers.isNotEmpty() || state.isConnected ||
-                        state.isCloudBridgeEnabled ||
-                        InternetRelayManager.relayState.value.isRelayConnected
+                val hasPeers = state.knownUsers.isNotEmpty() || state.isConnected
                 if (hasPeers && !hadPeers) {
                     flushPendingOutbox()
                 }
@@ -594,7 +588,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
             if (state.isHotspotActive) {
                 pulseAllBleHotspotCredentials()
             }
-            LifelineManager.broadcastCloudPresence(getApplication())
             flushPendingOutbox()
         } catch (e: Exception) {
             android.util.Log.w("MeshViewModel", "announceIdentityNow error: ${e.message}")
@@ -986,9 +979,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
             MeshNetworkManager.webServerManager?.startServer()
         }
 
-        val senderName = MeshNetworkManager._uiState.value.localUserName.ifBlank { android.os.Build.MODEL }
-        LifelineManager.publishFileToCloudBridgeIfActive(getApplication(), finalFile, senderName)
-
         val ip = NetworkUtils.getWifiIp() ?: NetworkUtils.getLocalIpAddress()
         "http://$ip:8080/files/${android.net.Uri.encode(finalFile.name)}"
     }
@@ -1222,9 +1212,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
                 put("isPrivate", state.isPrivateRoom)
             }
             MeshNetworkManager.meshRouter.routeLocalMessage(hs.toString(), encrypt = false)
-        } else {
-            // Even when Hotspot is OFF, advertise our 6-digit roomPin over BLE 0xFEAC for 0.2s 5G Proximity Join!
-            MeshNetworkManager.bleMeshManager?.updateWifiBridgeCredentials("5G_PROXIMITY", "", "", pin)
         }
     }
 
@@ -1484,7 +1471,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         val cancelPayload = cancelPacket.toJsonString()
         MeshNetworkManager.meshRouter.routePacket(cancelPacket)
         MeshNetworkManager.webServerManager?.broadcastMessage(cancelPayload, "System")
-        InternetRelayManager.sendRemoteEnvelope("emergency_broadcast", cancelPayload, recipientName = "Emergency Network", isEmergency = true)
     }
     
     fun triggerSOS(customMessage: String? = null) {
@@ -1519,7 +1505,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         val sosPayload = sosPacket.toJsonString()
         MeshNetworkManager.meshRouter.routePacket(sosPacket)
         MeshNetworkManager.webServerManager?.broadcastMessage(sosPayload, "EmergencySOS")
-        InternetRelayManager.sendRemoteEnvelope("emergency_broadcast", sosPayload, recipientName = "Emergency Network", isEmergency = true)
     }
 
 
@@ -1680,10 +1665,8 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
 
         val hasPeersNow = state.knownUsers.isNotEmpty() ||
             state.isConnected ||
-            state.isCloudBridgeEnabled ||
             state.approvedSpectators.isNotEmpty() ||
-            MeshNetworkManager.webServerManager?.hasActiveClients() == true ||
-            InternetRelayManager.relayState.value.isRelayConnected
+            MeshNetworkManager.webServerManager?.hasActiveClients() == true
         val initialDbStatus = if (hasPeersNow) DeliveryStatus.DELIVERED else DeliveryStatus.SENT
 
         if (!isBurner && !state.isGhostMode) {
@@ -1715,22 +1698,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         // or a 1-on-1 DM explicitly targeting a Web Guest (targetRecipient.startsWith("web_"))
         if (targetRecipient == null) {
             MeshNetworkManager.webServerManager?.broadcastMessage(text, "${state.localUserName} (${state.localUsernameId})")
-            // If this is a public gateway command (/weather, /wiki, /web), fulfill it if we have internet;
-            // otherwise it has already been routed over the mesh so another internet-connected peer can answer it!
-            LifelineManager.checkAndHandleGatewayCommand(
-                context = getApplication(),
-                rawText = text,
-                requesterName = state.localUserName,
-                commandDedupeKey = newMessage.id
-            )
-            // Also publish public messages to the optional 6-Digit Cloud Room Bridge if active
-            LifelineManager.publishToCloudBridgeIfActive(
-                context = getApplication(),
-                msgId = newMessage.id,
-                senderId = MeshNetworkManager.localNodeId,
-                senderName = state.localUserName,
-                text = text
-            )
         } else if (targetRecipient.startsWith("web_")) {
             val webDmJson = org.json.JSONObject().apply {
                 put("type", "chat")
@@ -1743,24 +1710,13 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
             MeshNetworkManager.webServerManager?.broadcastMessage(webDmJson, state.localUserName)
         }
 
-        // Hybrid Internet Relay dispatch (Zero-account pub-sub or Data Mule buffer)
-        val targetMailbox = targetRecipient ?: "public_mesh_channel"
-        InternetRelayManager.sendRemoteEnvelope(
-            targetPublicKeyOrMailbox = targetMailbox,
-            payloadJson = chatPayload,
-            recipientName = targetRecipient ?: "Public Mesh",
-            isEmergency = isEmergency
-        )
-
         // Optimistic UI state transition: PENDING -> SENT -> DELIVERED
         viewModelScope.launch {
             kotlinx.coroutines.delay(150)
-            val hasPeers = MeshNetworkManager._uiState.value.knownUsers.isNotEmpty() || 
+            val hasPeers = MeshNetworkManager._uiState.value.knownUsers.isNotEmpty() ||
                            MeshNetworkManager._uiState.value.isConnected ||
-                           MeshNetworkManager._uiState.value.isCloudBridgeEnabled ||
                            MeshNetworkManager._uiState.value.approvedSpectators.isNotEmpty() ||
-                           MeshNetworkManager.webServerManager?.hasActiveClients() == true ||
-                           InternetRelayManager.relayState.value.isRelayConnected
+                           MeshNetworkManager.webServerManager?.hasActiveClients() == true
             val targetStatus = if (hasPeers) DeliveryStatus.DELIVERED else DeliveryStatus.SENT
             if (targetStatus == DeliveryStatus.SENT) {
                 // Nobody in range — queue for automatic re-delivery when the mesh returns.
@@ -1804,15 +1760,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         for (entry in toSend) {
             try {
                 MeshNetworkManager.meshRouter.routeLocalMessage(entry.payloadJson)
-                if (LifelineManager.isCloudBridgeActive) {
-                    LifelineManager.publishMeshPacketToCloudBridge(
-                        context = getApplication(),
-                        msgId = entry.localMessageId,
-                        senderId = MeshNetworkManager.localNodeId,
-                        senderName = MeshNetworkManager.uiState.value.localUserName,
-                        rawMeshPayload = entry.payloadJson
-                    )
-                }
                 viewModelScope.launch(Dispatchers.IO) {
                     repository.markDeliveryStatusByUuid(entry.localMessageId, DeliveryStatus.DELIVERED.name)
                 }

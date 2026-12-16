@@ -1,134 +1,144 @@
-# 📡 AirChat
-### *The Failure-Proof Offline Mesh Network. Zero Internet. Zero Cloud. Zero Install for Guests.*
+# AirChat — Offline Local Chat, File Drop, Walkie-Talkie & HD Video
 
-[![Platform](https://img.shields.io/badge/Platform-Android_14+-brightgreen.svg?style=for-the-badge&logo=android)](https://github.com/karanraj-ux/AirChat)
-[![Offline](https://img.shields.io/badge/Video_Calls_•_Chat_•_Media-100%25_Offline-orange.svg?style=for-the-badge)](https://github.com/karanraj-ux/AirChat)
-[![Mesh](https://img.shields.io/badge/Transport-BLE_Mesh_+_Wi--Fi_Handoff-blueviolet.svg?style=for-the-badge)](https://github.com/karanraj-ux/AirChat)
-[![Zero Install](https://img.shields.io/badge/Cross--Platform-Instant_Web_Guest_Portal-blue.svg?style=for-the-badge)](https://github.com/karanraj-ux/AirChat)
-[![Privacy](https://img.shields.io/badge/Encryption-Zero_Cloud_•_Zero_Metadata-success.svg?style=for-the-badge)](https://github.com/karanraj-ux/AirChat)
+<p align="center">
+  <strong>BitChat + LocalSend, without the chicken-and-egg problem.</strong><br>
+  Zero-cloud BLE Mesh &amp; Wi-Fi LAN messaging, uncompressed file drops, walkie-talkie voice, and HD video — joinable from any phone or laptop browser with <strong>only 1 device needing the app</strong>.
+</p>
 
-> **When cell towers go dark, internet is censored, or you are off the grid — your phone becomes the cell tower, the encrypted server, and the router.**
-> 
-> Works during total blackouts, flights, underground transit, stadium network congestions, protests, and wilderness expeditions.
+<p align="center">
+  <a href="https://github.com/karanraj-ux/AirChat/actions/workflows/android.yml">
+    <img src="https://github.com/karanraj-ux/AirChat/actions/workflows/android.yml/badge.svg" alt="Android Build Status">
+  </a>
+  <a href="https://github.com/karanraj-ux/AirChat/releases/latest">
+    <img src="https://img.shields.io/github/v/release/karanraj-ux/AirChat?label=Download%20APK&color=25D366" alt="Download Latest APK">
+  </a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-25D366.svg" alt="Android 8.0+">
+  <img src="https://img.shields.io/badge/Cloud%20Servers-0-38BDF8.svg" alt="Zero Cloud">
+  <img src="https://img.shields.io/badge/Wi--Fi%20Internet%20Impact-Zero-25D366.svg" alt="Zero Wi-Fi Disruption">
+  <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License">
+</p>
 
----
-
-## ⚡ The Core Problem: Why Offline Chat Failed in the Past (And How We Fix It)
-
-Every existing offline mesh app suffers from one of three fatal flaws:
-
-1. **The "Walled Garden" Barrier (BitChat, Bridgefy, Briar)**: If your friends don't already have the exact APK installed before cell reception disappears, they are completely locked out. You cannot install an app from Google Play when there is no internet!
-2. **The "Text-Only" Bottleneck (BitChat, FireChat)**: Operating strictly on Bluetooth LE limits users to slow text and IRC-like terminal interfaces. Modern users expect WhatsApp-grade voice notes, HD video calls, photos, and file transfers.
-3. **Flawed Security & Surveillance Risks**: Legacy mesh apps leaked MAC addresses, unencrypted broadcast metadata, or required phone numbers and SMS confirmations.
-
-### 💡 The Solution: Hybrid Radio + Instant Web Guest Bridge
-- **Whisper-Light BLE Discovery & Multi-Hop Relay**: Discovers nearby phones passively in the background without draining battery, routing packets across multiple hops.
-- **Autonomous Wi-Fi Direct / Hotspot Handoff**: When bandwidth-heavy traffic starts (1080p video calls, high-res photos, voice calls, music streaming), nodes dynamically negotiate high-speed local sockets (up to 50+ Mbps) through thin air.
-- **Instant Web Guest Portal (Zero-Install Magic)**: Your Android phone hosts a lightweight, local HTTP server. Anyone nearby with an **iPhone, iPad, Mac, Windows, or Linux** device scans your QR code and joins the live room instantly in Safari or Chrome. **No APK, no App Store, no account creation.**
+> **100% Pure Local-First.** AirChat never touches cloud servers, never requires accounts or phone numbers, and **stays passively on your existing Wi-Fi router** so both your phone's and laptop's normal internet stay 100% unaffected.
 
 ---
 
-## 🥊 Head-to-Head: Why This is Superior to BitChat, Bridgefy & Briar
+## 📱 Real App Screens
 
-| Feature | **AirChat** | **BitChat** | **Bridgefy** | **Briar** |
-|:---|:---:|:---:|:---:|:---:|
-| **Zero-Install Guest Mode** | 🟢 **Yes (Any browser via QR)** | 🔴 No (App required) | 🔴 No (App required) | 🔴 No (App required) |
-| **P2P Video Calls Offline** | 🟢 **Yes (Low-latency WebRTC/Direct)** | 🔴 No | 🔴 No | 🔴 No |
-| **Voice Calling & Voice Notes** | 🟢 **Yes (Ultra-low latency)** | 🔴 No (Text only) | 🔴 No | 🔴 No (Text/Forum only) |
-| **High-Speed File & Photo Sharing** | 🟢 **Yes (Wi-Fi Handoff 50+ Mbps)** | 🔴 Micro-payloads only | 🔴 Slow BLE transfers | 🟡 Wi-Fi LAN only |
-| **Multi-Hop Mesh Relay** | 🟢 **Yes (Dynamic routing engine)** | 🟢 Yes (BLE flood) | 🟡 Proprietary / closed | 🟢 Yes (Tor/BTP) |
-| **Store-and-Forward (DTN)** | 🟢 **Yes (Epidemic sync)** | 🟡 Limited queue | 🟡 Proprietary | 🟢 Yes |
-| **Synchronized Media & Arcade** | 🟢 **Yes (Silent disco + Chess + Canvas)** | 🔴 None | 🔴 None | 🔴 None |
-| **Anti-Infiltration Room Seal** | 🟢 **Yes (Cap limits + Room Locks)** | 🔴 No | 🔴 No | 🔴 No |
-| **Emergency SOS Beacon** | 🟢 **Yes (Audio siren + GPS ping)** | 🔴 No | 🟡 Broadcast only | 🔴 No |
-| **Cloud Independence** | 🟢 **100% Zero-Cloud / No Logins** | 🟢 Zero-Cloud | 🔴 Cloud-dependent servers | 🟢 Zero-Cloud |
+*Captured directly from the Jetpack Compose UI (`docs/screenshots/`):*
+
+| Side-Rail Browser QR & Offline Controls | Walkie-Talkie, Voice & Local HD Video | Direct Local Wi-Fi Ringing |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/01_network_browser_qr.png" width="230" alt="Side-Rail Browser QR and Network Tab"> | <img src="docs/screenshots/02_voice_video_hub.png" width="230" alt="Walkie-Talkie, Local HD Video and Nearby Mesh"> | <img src="docs/screenshots/03_incoming_room_ring.png" width="230" alt="Incoming Direct Local Call"> |
+| **Zero-Install Side-Rail Portal** (`http://<ip>:8080`), **1-Tap Offline APK Seeder**, Private Room Passcode, Direct Hub IP fallback, and No-Router Hotspot. | **Hold-to-Talk Walkie-Talkie** (headset-aware + echo-cancelled), **Local HD WebRTC Video**, **Group Voice Room**, and direct peer calling. | Instant room-to-room ringing across local Wi-Fi with full-screen Answer/Decline controls — **0 MB internet, zero SIM required**. |
 
 ---
 
-## 📱 Dual Operational Modes: AirChat Lite vs. AirChat Full
+## 🎯 The Real Problem AirChat Solves
 
-AirChat provides two switchable operational experiences (configurable instantly in app settings or via build configuration):
+Every offline messenger (like **BitChat** or **Bridgefy**) hits the same wall in real life:
 
-1. **AirChat Lite Mode (Pure Offline Messenger)**:
-   - Built for zero clutter, ultra-low battery consumption, and zero-noise messaging.
-   - Features: **Clean Encrypted Chat (Text, Voice Notes, File Attachments)** + **P2P Audio Calling & Voice Channels** + **Peer Discovery Radar**.
-   - Eliminates non-essential tabs and web servers for maximum speed and tactical privacy.
+1. **The Chicken-and-Egg Trap:** When the internet goes down — or when you want to chat and drop files with a classmate, coworker, or your own laptop right now — nobody else has the app installed, and there is no Play Store available offline.
+2. **Text-Only Bluetooth Bottlenecks:** Pure BLE mesh is great when there is no router, but Bluetooth cannot transfer a 200 MB raw video, stream HD video calls, or carry instant multi-room walkie-talkie audio.
+3. **Wi-Fi Disruption:** Many P2P apps hijack Wi-Fi Direct or force hotspots, killing internet access on your phone and laptop just to send a file or message.
 
-2. **AirChat Full Mode (Complete P2P Ecosystem)**:
-   - The full-featured offline mesh suite for social gatherings, off-grid work, and cross-platform sharing.
-   - Adds: **Autonomous Web Guest Portal**, **Synchronized Media Stream & Silent Disco**, **Real-Time Collaborative Code IDE**, **Truth & Dare**, **Cyber Chess & Arcade**, and **Live Canvas Board**.
+### How AirChat Breaks All Three Limits
 
----
-
-## 🎯 Real-World Scenarios
-
-### ✊ 1. Protests & Network Blackouts
-State authorities shut down cellular towers and jam mobile data. Your community mesh remains indestructible. Multi-hop routing relays emergency messages, incident alerts, and medical dispatch coordinates from phone to phone across kilometers without a single cell tower.
-
-### ✈️ 2. Flights, Cruises & High-Speed Trains
-Mid-flight at 35,000 feet with airplane mode on. Play live multiplayer Chess, share photos, and enjoy synchronized music listening with your travel companions across the cabin with zero expensive in-flight Wi-Fi fees.
-
-### 🏕️ 3. Off-Grid Wilderness & Disaster Relief
-Floods, hurricanes, or earthquakes knock down power grids and fiber lines. Tap the **SOS Beacon** to broadcast your GPS coordinates and acoustic distress pulse to all nearby search-and-rescue devices. Coordinate shelter supply lists and medical needs instantly.
-
-### 🎪 4. Stadiums, Festivals & Crowded Concerts
-80,000 fans simultaneously crush the local 5G cell towers. WhatsApp and iMessage spin endlessly. With peer-to-peer radio, your direct messages and calls connect cleanly through local Bluetooth and Wi-Fi, completely immune to cellular congestion.
+- **1 Phone Is Enough (Zero-Install Side-Rail Web Portal):** Open `http://<phone-ip>:8080` in **Chrome, Safari, Edge, or Firefox** on any Mac, Windows, Linux laptop, or iPhone. Zero SSL browser warnings. Snap the window to a **340 px side-rail** on the left edge of your screen for live local chat, drag-and-drop uncompressed files, and 2-way clipboard sync — while keeping full internet on both devices.
+- **1-Tap Offline APK Seeder (`/download-apk`):** During an internet outage or in an offline hostel/office, flip the QR toggle to **Seed APK Offline**. Anyone nearby scans and downloads the signed `AirChat.apk` directly from your phone over local Wi-Fi with zero internet.
+- **Higher-Level Local Networking Stack:** Automatically uses **Same-Router Wi-Fi LAN** (full speed, zero internet disruption) + **BLE Mesh Eco Standby** (when off-router) + **Optional No-Router Hotspot** (only when you explicitly tap it) + **Manual Direct Hub IP** (for strict college/office routers that block UDP multicast).
 
 ---
 
-## 🚀 Key Features
+## ✨ Core Capabilities (Zero Bloat, 3 Focused Tabs)
 
-* 💬 **Encrypted Mesh Chat**: Clean, modern WhatsApp-inspired interface. Single/double delivery ticks, direct 1-on-1 private DMs, and persistent room encryption.
-* 📹 **Peer-to-Peer Video & Voice Calls**: Direct hardware-accelerated video streaming offline between connected nodes.
-* 🌐 **Autonomous Web Portal**: One-tap Wi-Fi Hotspot mode + embedded Netty HTTP engine. Non-Android or non-app users simply scan your screen QR code to chat, upload files, and stream.
-* 📻 **Synchronized Music Jukebox**: Stream local audio files simultaneously across every connected device for an off-grid silent disco.
-* 🎨 **Live Collaborative Canvas**: Sketch emergency maps, tactical diagrams, or art in real time across the mesh.
-* ♟️ **Offline Arcade**: Play live multiplayer Chess and mini-games without an internet connection.
-* 🛡️ **Anti-Infiltration Controls**: Cap room capacity (e.g., 5-peer tactical groups) and seal the room with one tap to block new nodes from eavesdropping or joining.
-* 👻 **Burner Mode & Ghost Presence**: Ephemeral auto-purging messages, burner room self-destruct timers, and invisible passive mesh sniffing.
+### 1. 💬 `Nearby` — Fast Local Chat & Uncompressed File Drop
+- **Encrypted Local Messaging:** Instant messages across Wi-Fi LAN, BLE Mesh, and connected browser clients with Room SQLite Delay-Tolerant Networking (DTN store-and-forward).
+- **Zero-Compression File Sharing:** Drop RAW photos, PDFs, APKs, or gigabyte videos at full Wi-Fi LAN speed without WhatsApp compression or cloud upload limits.
+
+### 2. 🎙️ `Voice & Video` — Walkie-Talkie, Group Audio & Local HD Video
+- **Push-to-Talk Walkie-Talkie:** 16 kHz IMA-ADPCM voice with hardware `AcousticEchoCanceler`, automatic headset/Bluetooth routing, and locked-screen background readiness via `MeshForegroundService`.
+- **Private Room Passcode Isolation:** Set an optional room passcode on shared hostel/office Wi-Fi — enforced via SHA-256 channel tags on beacons, rings, and audio packets so neighbors cannot see, ring, or hear your channel.
+- **Local HD WebRTC Video (`:8443/video`):** Full-duplex 720p/480p/240p local video calls between Android apps and any desktop/iOS browser, upgraded cleanly to on-device TLS only when you launch video.
+- **1-Tap Direct Room Ringing:** Ring discovered devices directly over local Wi-Fi with zero SIM or cloud signaling.
+
+### 3. 📡 `Network` — Zero-Disruption Radio, Side-Rail Portal & APK Seeder
+- **Pure Offline Local Stack:** Displays active Same-Router Wi-Fi LAN IP and BLE Mesh status with zero background cloud connections.
+- **Responsive Side-Rail Web Portal (`http://<ip>:8080`):** Pure local HTML/CSS/JS served directly from Android with zero external CDNs — live WebSocket chat, unread tab badge & chime, full-window drag-and-drop file uploader with progress bar, shared file downloads, and 2-way Phone ↔ Laptop clipboard sync.
+- **Strict-Router Escape Hatch:** Enter a peer's LAN IP directly (`Direct Peer / Hub IP`) to bypass router AP-isolation/multicast blocks.
+- **OEM Battery Keep-Alive:** Opens Android's standard battery optimization settings so background local voice & chat survive aggressive OEM killers.
 
 ---
 
-## 🛠️ Architecture & Under the Hood
+## 📊 How AirChat Compares
 
-```
-+-------------------------------------------------------------+
-|                     Jetpack Compose UI                      |
-|       (Chat • Voice Room • Media Stream • Radar • Canvas)   |
-+-------------------------------------------------------------+
-|                      MeshViewModel                          |
-|             (StateFlow • Room DB Persistence)               |
-+-------------------------------------------------------------+
-|                 Mesh Network Coordinator                    |
-|                                                             |
-|   +-----------------------+     +-----------------------+   |
-|   |    BLE Mesh Engine    |     |   Local Wi-Fi Handoff |   |
-|   | • Advertisements      |     | • Wi-Fi Direct / AP   |   |
-|   | • GATT Server/Client  |     | • High-Throughput     |   |
-|   | • Multi-Hop Routing   |     | • Embedded Netty Web  |   |
-|   +-----------------------+     +-----------------------+   |
-+-------------------------------------------------------------+
-|               Hardware Radio (BLE 5.0+ / Wi-Fi)             |
-+-------------------------------------------------------------+
+| Capability | **AirChat** | BitChat / Bridgefy | LocalSend | WhatsApp / Phone Link |
+| :--- | :---: | :---: | :---: | :---: |
+| **100% Zero-Cloud / Zero-Account** | ✅ Yes | ✅ Yes | ✅ Yes | ❌ Cloud & account required |
+| **Works If Only 1 Person Has the App** | ✅ Browser Side-Rail + APK Seeder | ❌ Everyone must install | ❌ Everyone must install | ❌ Everyone must install |
+| **Zero Impact on Phone & Laptop Internet** | ✅ Same-Router LAN default | ✅ BLE only | ✅ Same-Router LAN | ✅ Internet only |
+| **Fast Local Chat + Clipboard Sync** | ✅ App & Side-Rail Browser | ⚠️ BLE text only | ❌ Files/text drop only | ⚠️ Requires internet |
+| **Uncompressed High-Speed File Drop** | ✅ Full Wi-Fi LAN speed | ❌ BLE too slow | ✅ Full Wi-Fi LAN | ❌ Compressed / cloud |
+| **Walkie-Talkie Voice + Local HD Video** | ✅ 0 MB LAN Audio & WebRTC | ❌ No audio/video | ❌ No audio/video | ❌ Requires internet |
+| **Room Passcode Isolation on Shared Wi-Fi** | ✅ SHA-256 channel tag | ⚠️ Public broadcast | ⚠️ PIN per send | ✅ Account-based |
+
+---
+
+## 🛠️ Technical Architecture
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    Jetpack Compose UI (Material 3)                      │
+│           Nearby (Chat)  ·  Voice & Video  ·  Network (QR/LAN)          │
+├─────────────────────────────────────────────────────────────────────────┤
+│                    MeshForegroundService (Pure Local)                   │
+│  ┌─────────────────────┐ ┌─────────────────────┐ ┌───────────────────┐  │
+│  │   IntercomEngine    │ │  WebServerManager   │ │ WifiSocketManager │  │
+│  │ UDP Multicast + NSD │ │ Ktor HTTP :8080     │ │ Passive LAN TCP   │  │
+│  │ Unicast + Hub IP    │ │ SideRailWebPortal   │ │ Direct Hub IP     │  │
+│  │ SHA-256 Passcode    │ │ /download-apk       │ │ Soft 90s Discovery│  │
+│  │ 16k ADPCM + AEC     │ │ On-demand TLS :8443 │ │                   │  │
+│  └──────────┬──────────┘ └──────────┬──────────┘ └─────────┬─────────┘  │
+├─────────────┴───────────────────────┴──────────────────────┴────────────┤
+│       BleMeshManager (Eco Standby) · Room SQLite DTN · PortalCert       │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-* **Kotlin & Modern Android**: 100% Kotlin with Jetpack Compose (Material 3), Navigation Compose, Coroutines, and Flow.
-* **BLE Mesh Router**: Custom packet framing protocol with deterministic hop-count decay (TTL), message deduplication, and epidemic store-and-forward outbox.
-* **Cryptographic Layer**: End-to-end ephemeral key agreements, payload signature verification, and zero-knowledge node IDs.
-* **Low Battery Footprint**: Intelligent duty-cycling of BLE discovery and advertising intervals to preserve battery during 24+ hour emergencies.
+- **100% Native Kotlin & Jetpack Compose** — MVVM + `StateFlow` architecture with zero external telemetry or cloud SDKs.
+- **Embedded Ktor CIO Server (`SideRailWebPortal`)** — zero-CDN, zero-SSL-warning HTTP `:8080` portal for chat, streaming multipart file transfers, clipboard sync, and live APK seeding directly from `applicationInfo.sourceDir`.
+- **On-Demand Local TLS (`PortalCertManager`)** — self-signed LAN IP SAN certificate used exclusively on `:8443/video` when launching browser WebRTC camera/microphone sessions.
+- **Room SQLite + KSP** — offline-first persistence for local conversations, DTN store-and-forward queues, and call history.
 
 ---
 
-## 📥 Installation
+## 📥 Download & Quick Start
 
-1. Grab the latest `.apk` from the **Releases** tab.
-2. Install directly on any Android 8.0+ device (optimized for Android 14+).
-3. Open the app, grant Bluetooth & Nearby Devices permissions, and your mesh is live immediately.
+Every push to `main` and every version tag (`v*`) automatically builds and publishes a signed release APK via GitHub Actions:
+
+👉 **[Download Latest `AirChat-release.apk` from GitHub Releases](https://github.com/karanraj-ux/AirChat/releases/latest)**
+
+### Use It in 10 Seconds
+1. Open **AirChat** on your Android phone while connected to your normal home, hostel, or office Wi-Fi (your internet stays 100% intact).
+2. Open the **Network** tab and scan or type `http://<your-ip>:8080` on any laptop or iPhone browser — snap it to the side of your desktop for instant local chat, clipboard sync, and drag-and-drop file sharing.
+3. Want another Android phone on the mesh offline? Switch the QR pill to **Seed APK Offline** so they can install AirChat straight from your phone with zero internet.
+4. Open **Voice & Video** for locked-screen Push-to-Talk Walkie-Talkie, Group Voice Rooms, or 0 MB Local HD Video.
 
 ---
 
-## 📜 Philosophy & License
+## 🧑‍💻 Build From Source
 
-Communication is a fundamental human right. Whether during grid collapses, natural disasters, or state censorship, no third party should hold the power to turn off your voice.
+```bash
+git clone https://github.com/karanraj-ux/AirChat.git
+cd AirChat
+./gradlew :app:assembleRelease
+```
 
-*Built for resilience. Zero servers. Zero compromises.* 🛰️
+To regenerate the Jetpack Compose UI screenshots in `docs/screenshots/`:
+```bash
+./gradlew :app:recordRoborazziDebug --tests "com.aetherweb.app.ReadmeScreenshotsTest"
+```
+
+---
+
+## 📜 License
+
+Released under the [MIT License](LICENSE). Built for fast, private, zero-cloud local communication and file sharing that works whether the internet is up or completely gone.

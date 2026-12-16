@@ -667,83 +667,7 @@ fun ChatInput(
         }
     }
 
-    var showAiQuickStrip by remember { mutableStateOf(false) }
-    var stickyCommandPrefix by remember { mutableStateOf<String?>(null) }
-
-    val commandModes = remember {
-        listOf(
-            Triple("✨ Ask AI", "/ask ", Color(0xFFFFB74D)),
-            Triple("🌐 Translate", "/tr ", Color(0xFF38BDF8)),
-            Triple("🌦️ Weather", "/weather ", WhatsAppGreen),
-            Triple("📚 Wikipedia", "/wiki ", Color(0xFFB388FF))
-        )
-    }
-
-    // If the user manually typed a slash command like "/ask ", lock it into sticky mode automatically
-    val detectedTypedMode = commandModes.firstOrNull { (_, prefix, _) ->
-        text.startsWith(prefix, ignoreCase = true)
-    }
-    LaunchedEffect(detectedTypedMode, text) {
-        if (detectedTypedMode != null) {
-            val prefix = detectedTypedMode.second
-            stickyCommandPrefix = prefix
-            showAiQuickStrip = true
-            onTextChange(text.removePrefix(prefix).removePrefix(prefix.lowercase()))
-        }
-    }
-
-    val activeMode = commandModes.firstOrNull { it.second == stickyCommandPrefix }
-    val showCommandPills = !isRecording && (showAiQuickStrip || activeMode != null || text.startsWith("/"))
-
     Column(modifier = modifier.fillMaxWidth()) {
-        androidx.compose.animation.AnimatedVisibility(visible = showCommandPills) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                commandModes.forEach { (label, prefix, accent) ->
-                    val isSelected = stickyCommandPrefix == prefix || text.startsWith(prefix.trim())
-                    Surface(
-                        onClick = {
-                            if (stickyCommandPrefix == prefix) {
-                                // Tapping active pill again exits sticky command mode back to normal chat
-                                stickyCommandPrefix = null
-                                if (text.startsWith(prefix)) {
-                                    onTextChange(text.removePrefix(prefix))
-                                }
-                            } else {
-                                val cleanedText = if (text.startsWith("/")) {
-                                    text.substringAfter(" ", "")
-                                } else {
-                                    text
-                                }
-                                stickyCommandPrefix = prefix
-                                onTextChange(cleanedText)
-                                showAiQuickStrip = true
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSelected) accent.copy(alpha = 0.22f) else Color(0xFF172229),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (isSelected) accent else Color(0xFF2B3B45)
-                        )
-                    ) {
-                        Text(
-                            text = if (isSelected) "$label ✕" else label,
-                            color = if (isSelected) accent else Color(0xFFE9EDEF),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -799,15 +723,14 @@ fun ChatInput(
                     }
                 }
             } else {
-                // Bitchat/WhatsApp Bordered Edge-to-Edge Pill Composer
-                val borderAccent = activeMode?.third ?: Color(0xFF2B3B45)
+                // Pure Local Bordered Edge-to-Edge Pill Composer
                 Surface(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp),
                     shape = RoundedCornerShape(24.dp),
                     color = Color(0xFF131C21),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, borderAccent),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2B3B45)),
                     shadowElevation = 1.dp
                 ) {
                     Row(
@@ -816,7 +739,7 @@ fun ChatInput(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Unified [+] Action Menu
+                        // Focused [+] Action Menu (File & Clipboard)
                         var showAttachMenu by remember { mutableStateOf(false) }
                         Box {
                             IconButton(
@@ -825,7 +748,7 @@ fun ChatInput(
                             ) {
                                 Icon(
                                     Icons.Default.AddCircleOutline,
-                                    contentDescription = "More Actions",
+                                    contentDescription = "Attach File or Clipboard",
                                     tint = WhatsAppGreen
                                 )
                             }
@@ -835,68 +758,14 @@ fun ChatInput(
                             ) {
                                 DropdownMenuItem(
                                     leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(18.dp)) },
-                                    text = { Text("File") },
+                                    text = { Text("Send File (Uncompressed)") },
                                     onClick = { showAttachMenu = false; onFilePick() }
                                 )
                                 if (onClipboardPushClick != null) {
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Default.ContentPaste, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp)) },
-                                        text = { Text("Clipboard") },
+                                        text = { Text("Sync Clipboard to Browser") },
                                         onClick = { showAttachMenu = false; onClipboardPushClick() }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Default.Poll, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(18.dp)) },
-                                    text = { Text("Poll") },
-                                    onClick = { showAttachMenu = false; onPollClick() }
-                                )
-                                if (onWhiteboardClick != null) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Draw, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp)) },
-                                        text = { Text("Board") },
-                                        onClick = { showAttachMenu = false; onWhiteboardClick() }
-                                    )
-                                }
-                                if (onIdeClick != null) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, tint = Color(0xFFB388FF), modifier = Modifier.size(18.dp)) },
-                                        text = { Text("Studio") },
-                                        onClick = { showAttachMenu = false; onIdeClick() }
-                                    )
-                                }
-                            }
-                        }
-
-                        // Sticky AI / Command Mode Badge inside composer (stays active after sending until dismissed)
-                        if (activeMode != null) {
-                            val (modeLabel, modePrefix, modeColor) = activeMode
-                            Surface(
-                                onClick = {
-                                    stickyCommandPrefix = null
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = modeColor.copy(alpha = 0.2f),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, modeColor),
-                                modifier = Modifier
-                                    .padding(end = 2.dp)
-                                    .testTag("active_sticky_mode_chip")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = modeLabel,
-                                        color = modeColor,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "✕",
-                                        color = modeColor,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
@@ -910,15 +779,8 @@ fun ChatInput(
                                 .weight(1f)
                                 .testTag("message_input"),
                             placeholder = {
-                                val placeholderText = when (stickyCommandPrefix) {
-                                    "/ask " -> "Ask AI anything..."
-                                    "/tr " -> "Type e.g. hindi hello friend..."
-                                    "/weather " -> "Enter city name..."
-                                    "/wiki " -> "Enter Wikipedia topic..."
-                                    else -> "Message..."
-                                }
                                 Text(
-                                    placeholderText,
+                                    "Message nearby Wi-Fi & BLE...",
                                     color = WhatsAppSubtleText,
                                     fontSize = 14.sp,
                                     maxLines = 1
@@ -932,30 +794,12 @@ fun ChatInput(
                                 unfocusedIndicatorColor = Color.Transparent,
                                 focusedTextColor = Color(0xFFE9EDEF),
                                 unfocusedTextColor = Color(0xFFE9EDEF),
-                                cursorColor = activeMode?.third ?: WhatsAppGreen
+                                cursorColor = WhatsAppGreen
                             ),
                             maxLines = 5
                         )
 
-                        // Only show ✦ AI toggle button inside the text box when the top AI strip is closed
-                        if (!showCommandPills) {
-                            IconButton(
-                                onClick = {
-                                    showAiQuickStrip = true
-                                    stickyCommandPrefix = "/ask "
-                                },
-                                modifier = Modifier.size(34.dp).testTag("composer_ai_button")
-                            ) {
-                                Icon(
-                                    Icons.Default.AutoAwesome,
-                                    contentDescription = "AI Tools",
-                                    tint = WhatsAppSubtleText,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-
-                        // Photo picker icon (Bitchat / WhatsApp style)
+                        // Photo picker icon
                         IconButton(
                             onClick = onCameraClick,
                             modifier = Modifier.size(36.dp)
@@ -973,22 +817,16 @@ fun ChatInput(
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            // WhatsApp Circular Action Button (Send / Mic)
+            // Circular Action Button (Send / Mic)
             val isTyping = text.isNotBlank()
             Box(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(activeMode?.third ?: WhatsAppGreen)
+                    .background(WhatsAppGreen)
                     .clickable {
                         if (isTyping) {
-                            val activePrefix = stickyCommandPrefix
-                            val outgoingText = if (activePrefix != null && !text.trimStart().startsWith("/")) {
-                                activePrefix + text.trim()
-                            } else {
-                                text
-                            }
-                            onSendMessage(outgoingText)
+                            onSendMessage(text)
                         } else {
                             onMicClick()
                         }
@@ -1000,7 +838,7 @@ fun ChatInput(
                     Icon(
                         Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Send Message",
-                        tint = if (activeMode != null) Color.Black else Color.White,
+                        tint = Color.White,
                         modifier = Modifier.size(22.dp)
                     )
                 } else if (isRecording) {
@@ -1014,7 +852,7 @@ fun ChatInput(
                     Icon(
                         Icons.Default.Mic,
                         contentDescription = "Record Voice Note",
-                        tint = if (activeMode != null) Color.Black else Color.White,
+                        tint = Color.White,
                         modifier = Modifier.size(22.dp)
                     )
                 }

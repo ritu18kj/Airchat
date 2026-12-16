@@ -410,34 +410,32 @@ class WebServerManager(
                         try {
                             call.response.header("Access-Control-Allow-Origin", "*")
                             call.response.header("Cache-Control", "no-cache, no-store, must-revalidate")
-                            val pin = MeshNetworkManager.uiState.value.webSessionPin.ifBlank {
-                                LifelineManager.loadOrInitSavedPin(this@WebServerManager.context)
-                            }
-                            val lanIp = NetworkUtils.getWifiIp() ?: NetworkUtils.getLocalIpAddress()
-                            val relayBase = LifelineManager.loadOrInitRelayBaseUrl(this@WebServerManager.context)
                             call.respondText(
-                                com.aetherweb.app.PocketCdnPacks.getDesktopDockHtml(pin, lanIp, relayBase),
+                                SideRailWebPortal.buildHtml(
+                                    hostName = IntercomEngine.state.value.roomLabel
+                                        .ifBlank { MeshNetworkManager.uiState.value.localUserName.ifBlank { "AirChat" } },
+                                    roomPasscodeActive = IntercomEngine.state.value.roomPasscode.isNotBlank()
+                                ),
                                 io.ktor.http.ContentType.Text.Html
                             )
                         } catch (e: Exception) {
-                            call.respondText("Error loading Desktop Dock: ${e.message}", status = io.ktor.http.HttpStatusCode.InternalServerError)
+                            call.respondText("Error loading Side-Rail Portal: ${e.message}", status = io.ktor.http.HttpStatusCode.InternalServerError)
                         }
                     }
                     get("/download-dock") {
                         try {
                             call.response.header("Access-Control-Allow-Origin", "*")
-                            call.response.header(io.ktor.http.HttpHeaders.ContentDisposition, "attachment; filename=\"AirChat-Desktop-Dock.html\"")
-                            val pin = MeshNetworkManager.uiState.value.webSessionPin.ifBlank {
-                                LifelineManager.loadOrInitSavedPin(this@WebServerManager.context)
-                            }
-                            val lanIp = NetworkUtils.getWifiIp() ?: NetworkUtils.getLocalIpAddress()
-                            val relayBase = LifelineManager.loadOrInitRelayBaseUrl(this@WebServerManager.context)
+                            call.response.header(io.ktor.http.HttpHeaders.ContentDisposition, "attachment; filename=\"AirChat-SideRail.html\"")
                             call.respondText(
-                                com.aetherweb.app.PocketCdnPacks.getDesktopDockHtml(pin, lanIp, relayBase),
+                                SideRailWebPortal.buildHtml(
+                                    hostName = IntercomEngine.state.value.roomLabel
+                                        .ifBlank { MeshNetworkManager.uiState.value.localUserName.ifBlank { "AirChat" } },
+                                    roomPasscodeActive = IntercomEngine.state.value.roomPasscode.isNotBlank()
+                                ),
                                 io.ktor.http.ContentType.Text.Html
                             )
                         } catch (e: Exception) {
-                            call.respondText("Error downloading Desktop Dock: ${e.message}", status = io.ktor.http.HttpStatusCode.InternalServerError)
+                            call.respondText("Error downloading Side-Rail Portal: ${e.message}", status = io.ktor.http.HttpStatusCode.InternalServerError)
                         }
                     }
                     val serveOfflineApk: suspend (io.ktor.server.application.ApplicationCall) -> Unit = { call ->
@@ -609,35 +607,20 @@ class WebServerManager(
                             txJob.cancel()
                         }
                     }
-                    // One-SIM Family Hub Endpoints (metered & capped by CellularBridgeClient Host Data Guard)
+                    // Cloud Hub proxy endpoints intentionally disabled in Pure Offline Local-First mode
                     post("/api/hub/send") {
-                        try {
-                            val obj = org.json.JSONObject(call.receiveText())
-                            val topic = obj.optString("topic", "")
-                            val body = obj.optString("body", "")
-                            val (ok, msg) = withContext(Dispatchers.IO) {
-                                FamilyHubManager.handleHubSendRequest(topic, body)
-                            }
-                            call.respondText(
-                                org.json.JSONObject().apply { put("ok", ok); put("message", msg) }.toString(),
-                                io.ktor.http.ContentType.Application.Json,
-                                if (ok) io.ktor.http.HttpStatusCode.OK else io.ktor.http.HttpStatusCode.TooManyRequests
-                            )
-                        } catch (e: Exception) {
-                            call.respondText("{\"ok\":false,\"message\":\"Bad hub request\"}", io.ktor.http.ContentType.Application.Json, io.ktor.http.HttpStatusCode.BadRequest)
-                        }
+                        call.respondText(
+                            "{\"ok\":false,\"message\":\"Pure offline local mode active\"}",
+                            io.ktor.http.ContentType.Application.Json,
+                            io.ktor.http.HttpStatusCode.Gone
+                        )
                     }
                     get("/api/hub/poll") {
-                        val topic = call.request.queryParameters["topic"] ?: ""
-                        val since = call.request.queryParameters["since"] ?: "20s"
-                        val (ok, body) = withContext(Dispatchers.IO) {
-                            FamilyHubManager.handleHubPollRequest(topic, since)
-                        }
-                        if (ok) {
-                            call.respondText(body, io.ktor.http.ContentType.Text.Plain)
-                        } else {
-                            call.respondText(body, io.ktor.http.ContentType.Text.Plain, io.ktor.http.HttpStatusCode.ServiceUnavailable)
-                        }
+                        call.respondText(
+                            "Pure offline local mode active",
+                            io.ktor.http.ContentType.Text.Plain,
+                            io.ktor.http.HttpStatusCode.Gone
+                        )
                     }
                     options("/{...}") {
                         call.response.header("Access-Control-Allow-Origin", "*")
@@ -751,7 +734,11 @@ class WebServerManager(
                             call.response.header("Pragma", "no-cache")
                             call.response.header("Expires", "0")
                             call.respondText(
-                                WebPortalTemplate.getHtml(isLite = MeshNetworkManager.uiState.value.isLiteMode || BuildConfig.FLAVOR == "lite", saltHex = MeshNetworkManager.webSessionSaltHex),
+                                SideRailWebPortal.buildHtml(
+                                    hostName = IntercomEngine.state.value.roomLabel
+                                        .ifBlank { MeshNetworkManager.uiState.value.localUserName.ifBlank { "AirChat" } },
+                                    roomPasscodeActive = IntercomEngine.state.value.roomPasscode.isNotBlank()
+                                ),
                                 io.ktor.http.ContentType.Text.Html,
                                 io.ktor.http.HttpStatusCode.OK
                             )

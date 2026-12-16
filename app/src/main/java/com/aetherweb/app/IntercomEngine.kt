@@ -3,7 +3,9 @@ package com.aetherweb.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -21,6 +23,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Base64
 import android.util.Log
+import java.security.MessageDigest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
@@ -65,7 +68,10 @@ data class OutgoingRoomCall(
 
 data class IntercomState(
     val isRunning: Boolean = false,
-    val roomLabel: String = "Room 1",
+    val roomLabel: String = "Device 1",
+    val roomPasscode: String = "",
+    val manualHubIp: String = "",
+    val isHeadsetConnected: Boolean = false,
     val isAutoHearEnabled: Boolean = true,
     val isBackgroundAlwaysReady: Boolean = true,
     val isTalking: Boolean = false,
@@ -75,24 +81,23 @@ data class IntercomState(
     val activeIncomingRoom: String? = null,
     val incomingCall: IncomingRoomCall? = null,
     val outgoingCall: OutgoingRoomCall? = null,
-    val lastActivityNote: String = "Press & hold to talk across rooms or floors"
+    val lastActivityNote: String = "Hold to talk over local Wi-Fi • Zero internet"
 )
 
 /**
- * AirChat Instant Walkie-Talkie, Background 3-Floor Intercom & 1-Tap Direct Room Ringing Engine.
+ * AirChat Pure Local-First Walkie-Talkie, Background Intercom & 1-Tap Direct Room Ringing Engine.
  *
- * Synthesizes battle-tested patterns from:
- * - `congoblue/intercom`: `WifiManager.MulticastLock` + UDP Multicast AudioRecord/AudioTrack (<200ms PTT)
- * - `rhymezip/r-offcall`: `NsdManager` (mDNS/Zeroconf) zero-IP discovery across home/hotel Wi-Fi routers
- * - `meshenger-app/meshenger-android`: Direct unicast multi-IP fallback + 1-tap direct ringing
- *
- * Runs inside [MeshForegroundService] so locked/pocketed phones still speak out loud and ring
- * across floors with ₹0 SIM recharge over Home/Hotel Wi-Fi LAN OR direct phone hotspot.
+ * - Runs 100% locally over Wi-Fi LAN or Hotspot (zero cloud servers, zero SIMs, zero Wi-Fi disruption)
+ * - Optional Room Passcode isolates private channels on shared hostel/office/cafe Wi-Fi
+ * - Optional Direct Hub IP bypasses strict routers that block UDP multicast
+ * - Hardware AcousticEchoCanceler + NoiseSuppressor + Headset-aware audio routing
  */
 object IntercomEngine {
     private const val TAG = "IntercomEngine"
     private const val PREFS_NAME = "airchat_intercom_prefs"
     private const val KEY_ROOM_LABEL = "room_label"
+    private const val KEY_ROOM_PASSCODE = "room_passcode"
+    private const val KEY_MANUAL_HUB_IP = "manual_hub_ip"
     private const val KEY_AUTO_HEAR = "auto_hear"
     private const val KEY_BG_READY = "bg_always_ready"
 
@@ -144,13 +149,19 @@ object IntercomEngine {
         }
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedRoom = prefs.getString(KEY_ROOM_LABEL, null)?.takeIf { it.isNotBlank() }
-            ?: fallbackName.ifBlank { "Room 1" }
+            ?: fallbackName.ifBlank { "Device 1" }
+        val savedPasscode = prefs.getString(KEY_ROOM_PASSCODE, "")?.trim() ?: ""
+        val savedHubIp = prefs.getString(KEY_MANUAL_HUB_IP, "")?.trim() ?: ""
         val savedAutoHear = prefs.getBoolean(KEY_AUTO_HEAR, true)
         val savedBgReady = prefs.getBoolean(KEY_BG_READY, true)
+        val headsetOn = detectHeadsetConnected(ctx)
         localId = MeshNetworkManager.localNodeId.ifBlank { localId }.take(12)
         _state.update {
             it.copy(
                 roomLabel = savedRoom,
+                roomPasscode = savedPasscode,
+                manualHubIp = savedHubIp,
+                isHeadsetConnected = headsetOn,
                 isAutoHearEnabled = savedAutoHear,
                 isBackgroundAlwaysReady = savedBgReady
             )
@@ -158,12 +169,79 @@ object IntercomEngine {
     }
 
     fun setRoomLabel(context: Context, label: String) {
-        val clean = label.trim().take(28).ifBlank { "Room 1" }
+        val clean = label.trim().take(28).ifBlank { "Device 1" }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_ROOM_LABEL, clean).apply()
         _state.update { it.copy(roomLabel = clean) }
         if (_state.value.isRunning) {
             restartNsdRegistration()
+        }
+    }
+
+    fun setRoomPasscode(context: Context, passcode: String) {
+        val clean = passcode.trim().take(16)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ROOM_PASSCODE, clean).apply()
+        discoveredPeers.clear()
+        _state.update {
+            it.copy(
+                roomPasscode = clean,
+                peers = emptyList(),
+                selectedTargetId = null,
+                lastActivityNote = if (clean.isBlank()) "Open LAN channel (no passcode)"
+                else "Private channel locked • only matching passcode peers connect"
+            )
+        }
+    }
+
+    fun setManualHubIp(context: Context, ip: String) {
+        val clean = ip.trim().take(45)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_MANUAL_HUB_IP, clean).apply()
+        _state.update {
+            it.copy(
+                manualHubIp = clean,
+                lastActivityNote = if (clean.isBlank()) "Auto LAN discovery active"
+                else "Direct Hub IP linked: $clean"
+            )
+        }
+        if (clean.isNotBlank()) {
+            MeshNetworkManager.wifiSocketManager?.connectToManualPeerIp(clean)
+        }
+    }
+
+    private fun computeChannelTagBytes(passcode: String = _state.value.roomPasscode): ByteArray {
+        val norm = passcode.trim().lowercase()
+        if (norm.isEmpty()) return byteArrayOf(0x00, 0x00, 0x00, 0x00)
+        return try {
+            MessageDigest.getInstance("SHA-256")
+                .digest("airchat_ch:$norm".toByteArray(Charsets.UTF_8))
+                .copyOfRange(0, 4)
+        } catch (_: Exception) {
+            byteArrayOf(0x11, 0x22, 0x33, 0x44)
+        }
+    }
+
+    private fun computeChannelTagHex(passcode: String = _state.value.roomPasscode): String {
+        val norm = passcode.trim().lowercase()
+        if (norm.isEmpty()) return "open"
+        return computeChannelTagBytes(norm).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun detectHeadsetConnected(context: Context): Boolean {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            outputs.any { dev ->
+                dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    dev.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -277,6 +355,7 @@ object IntercomEngine {
                 put("hostIp", myIp)
                 put("roomSlug", roomSlug)
                 put("isVideo", isVideo)
+                put("ch", computeChannelTagHex())
             }.toString()
 
             repeat(18) {
@@ -365,6 +444,9 @@ object IntercomEngine {
         val callId = obj.optString("callId")
         val fromId = obj.optString("fromId")
         val toId = obj.optString("toId")
+        val remoteCh = obj.optString("ch", "open")
+        val localCh = computeChannelTagHex()
+        if (localCh != "open" && remoteCh != localCh) return
         if (fromId.isBlank() || fromId == localId) return
         if (toId.isNotBlank() && toId != "ALL" && toId != localId) return
 
@@ -663,6 +745,7 @@ object IntercomEngine {
             val unicastTargets = LinkedHashSet<String>()
             if (targetId == "ALL") {
                 discoveredPeers.values.forEach { if (it.ip.isNotBlank()) unicastTargets.add(it.ip) }
+                _state.value.manualHubIp.takeIf { it.isNotBlank() }?.let { unicastTargets.add(it) }
                 MeshNetworkManager.wifiSocketManager?.activeConnections?.keys?.forEach { unicastTargets.add(it) }
                 MeshNetworkManager.uiState.value.discoveredHostIp?.takeIf { it.isNotBlank() }?.let { unicastTargets.add(it) }
                 MeshNetworkManager.uiState.value.favoriteDeviceIps.forEach { unicastTargets.add(it) }
@@ -716,13 +799,19 @@ object IntercomEngine {
             while (isActive) {
                 try {
                     val myIp = getBestLanIp()
-                    val hubActive = FamilyHubManager.state.value.isHubModeEnabled
+                    appContext?.let { ctx ->
+                        val headset = detectHeadsetConnected(ctx)
+                        if (headset != _state.value.isHeadsetConnected) {
+                            _state.update { it.copy(isHeadsetConnected = headset) }
+                            initSpeakerTrack()
+                        }
+                    }
                     val json = JSONObject().apply {
                         put("id", localId)
                         put("room", _state.value.roomLabel)
                         put("ip", myIp)
                         put("hear", _state.value.isAutoHearEnabled)
-                        put("hub", hubActive)
+                        put("ch", computeChannelTagHex())
                     }.toString()
                     val data = json.toByteArray(Charsets.UTF_8)
                     beaconSocket?.let { sock ->
@@ -733,6 +822,7 @@ object IntercomEngine {
                             sock.send(DatagramPacket(data, data.size, InetAddress.getByName("255.255.255.255"), BEACON_PORT))
                         } catch (_: Exception) {}
                         val directIps = LinkedHashSet<String>()
+                        _state.value.manualHubIp.takeIf { it.isNotBlank() }?.let { directIps.add(it) }
                         MeshNetworkManager.wifiSocketManager?.activeConnections?.keys?.forEach { directIps.add(it) }
                         MeshNetworkManager.uiState.value.discoveredHostIp?.takeIf { it.isNotBlank() }?.let { directIps.add(it) }
                         MeshNetworkManager.uiState.value.favoriteDeviceIps.forEach { directIps.add(it) }
@@ -793,31 +883,44 @@ object IntercomEngine {
             }
             val id = obj.optString("id")
             if (id.isBlank() || id == localId) return
-            val room = obj.optString("room", "Nearby Room").ifBlank { "Nearby Room" }
+            val remoteCh = obj.optString("ch", "open")
+            val localCh = computeChannelTagHex()
+            if (remoteCh != localCh) return
+            val room = obj.optString("room", "Nearby Device").ifBlank { "Nearby Device" }
             val ip = packetIp.ifBlank { obj.optString("ip") }
             val hear = obj.optBoolean("hear", true)
-            val isHub = obj.optBoolean("hub", false)
             discoveredPeers[id] = IntercomRoomPeer(
                 id = id,
                 roomLabel = room,
                 ip = ip,
                 autoHear = hear,
-                isHub = isHub,
+                isHub = false,
                 lastSeenMs = System.currentTimeMillis(),
-                via = if (isHub) "SIM Hub" else "Wi-Fi LAN"
+                via = "Wi-Fi LAN"
             )
-            if (isHub && ip.isNotBlank()) {
-                FamilyHubManager.onDiscoveredLocalHub(hubIp = ip, hubName = room)
-            }
             publishPeers()
         } catch (_: Exception) {}
     }
 
     private fun handleIncomingAudioPacket(data: ByteArray, length: Int, senderIp: String) {
-        if (length < 8 || data[0] != 0xA1.toByte()) return
+        if (length < 12) return
+        val version = data[0]
+        if (version != 0xA1.toByte() && version != 0xA2.toByte()) return
         if (!_state.value.isAutoHearEnabled || _state.value.isTalking) return
 
         var offset = 1
+        val expectedTag = computeChannelTagBytes()
+        val hasPasscode = _state.value.roomPasscode.isNotBlank()
+        if (version == 0xA2.toByte()) {
+            if (offset + 4 >= length) return
+            for (i in 0 until 4) {
+                if (data[offset + i] != expectedTag[i]) return
+            }
+            offset += 4
+        } else if (hasPasscode) {
+            return
+        }
+
         val idLen = data[offset++].toInt() and 0xFF
         if (offset + idLen >= length) return
         val senderId = String(data, offset, idLen, Charsets.UTF_8)
@@ -993,10 +1096,6 @@ object IntercomEngine {
     private fun publishPeers() {
         val sorted = discoveredPeers.values.sortedBy { it.roomLabel.lowercase() }
         _state.update { it.copy(peers = sorted) }
-        // Clear discovered hub if hub peer went offline
-        if (sorted.none { it.isHub }) {
-            FamilyHubManager.clearStaleDiscoveredHub()
-        }
     }
 
     private fun initSpeakerTrack() {
@@ -1009,10 +1108,16 @@ object IntercomEngine {
                     AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(FRAME_SAMPLES * 4)
 
+                val audioUsage = if (_state.value.isHeadsetConnected) {
+                    AudioAttributes.USAGE_VOICE_COMMUNICATION
+                } else {
+                    AudioAttributes.USAGE_MEDIA
+                }
+
                 speakerTrack = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setUsage(audioUsage)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -1096,12 +1201,14 @@ object IntercomEngine {
         targetId: String,
         adpcm: ByteArray
     ): ByteArray {
+        val tag = computeChannelTagBytes()
         val idB = senderId.toByteArray(Charsets.UTF_8).take(40).toByteArray()
         val rmB = roomLabel.toByteArray(Charsets.UTF_8).take(40).toByteArray()
         val tgB = targetId.toByteArray(Charsets.UTF_8).take(40).toByteArray()
-        val out = ByteArray(1 + 1 + idB.size + 1 + rmB.size + 1 + tgB.size + adpcm.size)
+        val out = ByteArray(1 + 4 + 1 + idB.size + 1 + rmB.size + 1 + tgB.size + adpcm.size)
         var pos = 0
-        out[pos++] = 0xA1.toByte()
+        out[pos++] = 0xA2.toByte()
+        System.arraycopy(tag, 0, out, pos, 4); pos += 4
         out[pos++] = idB.size.toByte()
         System.arraycopy(idB, 0, out, pos, idB.size); pos += idB.size
         out[pos++] = rmB.size.toByte()

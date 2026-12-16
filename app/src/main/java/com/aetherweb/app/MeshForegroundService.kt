@@ -224,11 +224,6 @@ object MeshNetworkManager {
                         } catch (_: Exception) {}
                     }
                 }
-                val isPrivateWebDm = text.startsWith("[DM to ")
-                if (!isPrivateWebDm) {
-                    LifelineManager.checkAndHandleGatewayCommand(appContext, text, sender, webMsg.id)
-                    LifelineManager.publishToCloudBridgeIfActive(appContext, webMsg.id, "web_client", sender, text)
-                }
                 val webChatPacket = com.aetherweb.app.protocol.MeshPacket.Chat(
                     message = text,
                     senderName = sender,
@@ -317,10 +312,7 @@ object MeshNetworkManager {
         }
         
         initializeKeys(appContext)
-        // Auto-resume 5G Cloud Bridge if user had it enabled before restart
-        if (LifelineManager.wasCloudBridgeEnabled(appContext)) {
-            LifelineManager.startCloudBridge(appContext, webSessionPin)
-        }
+        // Pure Zero-Cloud Local-First: no silent ntfy.sh or external internet relays started in background.
         CallManager.init(appContext)
         if (highSpeedFileTransferManager == null) {
             highSpeedFileTransferManager = HighSpeedFileTransferManager(appContext).apply {
@@ -342,8 +334,6 @@ object MeshNetworkManager {
         } catch (e: Exception) {
             android.util.Log.e("MeshForegroundService", "Error starting web server", e)
         }
-        
-        InternetRelayManager.init(appContext, localNodeId, meshRouter.localPublicKey)
         
         _uiState.update { current ->
             if (current.messages.isEmpty()) {
@@ -427,8 +417,7 @@ class MeshForegroundService : Service() {
                 }
                 wifiLock = wifiManager.createWifiLock(wifiMode, "MeshChat::WifiLock")
 
-                // Upgrade 1 & 4: Initialize Family SIM Hub + Always-On Background Intercom inside Foreground Service
-                FamilyHubManager.init(applicationContext)
+                // Initialize Always-On Local Wi-Fi Intercom inside Foreground Service (100% Zero-Cloud)
                 IntercomEngine.init(
                     applicationContext,
                     MeshNetworkManager._uiState.value.localUserName.ifBlank { Build.MODEL }
@@ -465,15 +454,15 @@ class MeshForegroundService : Service() {
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val title = if (st.isBackgroundAlwaysReady && st.isAutoHearEnabled) {
-                "AirChat Intercom Ready • ${st.roomLabel}"
+                "AirChat Local Network • ${st.roomLabel}"
             } else {
-                "AirChat Network Active"
+                "AirChat Local Mesh Active"
             }
             val text = when {
                 !st.activeIncomingRoom.isNullOrBlank() -> "🔊 Hearing ${st.activeIncomingRoom} live"
                 st.incomingCall != null -> "📞 Incoming call from ${st.incomingCall.fromRoom}"
-                st.peers.isNotEmpty() -> "${st.peers.size} room${if (st.peers.size == 1) "" else "s"} online • Auto-Hear ${if (st.isAutoHearEnabled) "ON" else "Muted"}"
-                else -> "Listening for nearby floors, calls & Wi-Fi rooms"
+                st.peers.isNotEmpty() -> "${st.peers.size} device${if (st.peers.size == 1) "" else "s"} on Wi-Fi • Zero cloud"
+                else -> "BLE Mesh + Wi-Fi LAN ready • Zero internet required"
             }
             val notification = NotificationCompat.Builder(this, "MeshChatServiceChannel")
                 .setContentTitle(title)
@@ -549,47 +538,6 @@ class MeshForegroundService : Service() {
         }
         
         scope.launch {
-            InternetRelayManager.inboundRelayMessages.collect { envelope ->
-                try {
-                    val payload = envelope.optString("payload")
-                    val fromMailbox = envelope.optString("fromMailbox")
-                    val fromNodeId = envelope.optString("fromNodeId", fromMailbox)
-                    val fromPublicKey = envelope.optString("fromPublicKey", "")
-
-                    if (payload.startsWith("{")) {
-                        val obj = org.json.JSONObject(payload)
-                        val type = obj.optString("type")
-                        if (type == "delivery_ack") {
-                            val ackMsgId = obj.optString("originalMsgId")
-                            com.aetherweb.app.MeshNetworkManager._uiState.update { state ->
-                                state.copy(
-                                    messages = state.messages.map { msg ->
-                                        if (msg.id == ackMsgId) msg.copy(deliveryStatus = DeliveryStatus.DELIVERED) else msg
-                                    }
-                                )
-                            }
-                            return@collect
-                        }
-                    }
-
-                    val networkMessage = com.aetherweb.app.MeshRouter.NetworkMessage(
-                        messageId = envelope.optString("msgId", java.util.UUID.randomUUID().toString()),
-                        senderId = fromNodeId,
-                        senderName = envelope.optString("fromName", "Remote Node"),
-                        ttl = 1,
-                        payload = payload,
-                        timestamp = envelope.optLong("timestamp", System.currentTimeMillis()),
-                        signature = "",
-                        publicKey = fromPublicKey
-                    )
-                    manager.meshRouter.processIncomingPacket(networkMessage)
-                } catch (e: Exception) {
-                    Log.e("MeshForegroundService", "Error handling inbound relay envelope", e)
-                }
-            }
-        }
-        
-        scope.launch {
             manager.meshRouter.incomingMessages.collect { networkMessage ->
                 // Drop loopback messages sent by ourselves (already added optimistically to UI and DB)
                 if (networkMessage.senderId == manager.localNodeId || 
@@ -630,21 +578,6 @@ class MeshForegroundService : Service() {
                         val recId = packet.recipientId
                         if (recId != null && !recId.startsWith("web_")) {
                             isPrivateApkDm = true
-                        } else if (recId == null) {
-                            val peerDisplay = packet.senderName.ifBlank { networkMessage.senderName.ifBlank { "Peer_${networkMessage.senderId.take(4)}" } }
-                            LifelineManager.checkAndHandleGatewayCommand(
-                                applicationContext,
-                                packet.message,
-                                peerDisplay,
-                                networkMessage.messageId
-                            )
-                            LifelineManager.publishToCloudBridgeIfActive(
-                                applicationContext,
-                                networkMessage.messageId,
-                                networkMessage.senderId,
-                                peerDisplay,
-                                packet.message
-                            )
                         }
                     }
                     handledSpecial = com.aetherweb.app.protocol.MeshPacketDispatcher.dispatch(
@@ -669,19 +602,6 @@ class MeshForegroundService : Service() {
 
                 if (!handledSpecial) {
                     val peerDisplay = if (networkMessage.senderName.isNotBlank()) networkMessage.senderName else "Peer_${networkMessage.senderId.take(4)}"
-                    LifelineManager.checkAndHandleGatewayCommand(
-                        applicationContext,
-                        networkMessage.payload,
-                        peerDisplay,
-                        networkMessage.messageId
-                    )
-                    LifelineManager.publishToCloudBridgeIfActive(
-                        applicationContext,
-                        networkMessage.messageId,
-                        networkMessage.senderId,
-                        peerDisplay,
-                        networkMessage.payload
-                    )
                     val newChatMessage = ChatMessage(
                         id = networkMessage.messageId,
                         senderName = peerDisplay,
@@ -770,23 +690,7 @@ class MeshForegroundService : Service() {
                         DiagnosticLogger.log("Message Lifecycle", "Wi-Fi Broadcast", "No active TCP connections to broadcast to", EventStatus.INFO)
                     }
 
-                    // FULL APK-TO-APK CLOUD BRIDGE RELAY:
-                    // Forward structured MeshPackets (Games, Polls, Canvas, Clipboard, DMs, Presence, Calls)
-                    // over the 6-digit PIN Cloud Bridge when active so Laptop Emulator APK ↔ Phone APK have 100% parity!
-                    if (LifelineManager.isCloudBridgeActive && networkMessage.senderId == manager.localNodeId) {
-                        val senderLabel = networkMessage.senderName.ifBlank {
-                            MeshNetworkManager._uiState.value.localUserName.ifBlank { android.os.Build.MODEL }
-                        }
-                        LifelineManager.publishMeshPacketToCloudBridge(
-                            context = applicationContext,
-                            msgId = networkMessage.messageId,
-                            senderId = networkMessage.senderId,
-                            senderName = senderLabel,
-                            rawMeshPayload = networkMessage.payload
-                        )
-                    }
-
-                    // SMART ROUTING LOGIC
+                    // SMART ROUTING LOGIC (Pure Local Wi-Fi + BLE Mesh — Zero Cloud)
                     val isHighBandwidth = networkMessage.payload.contains("\"type\":\"call_offer\"") || 
                                           networkMessage.payload.contains("\"type\":\"call_answer\"") || 
                                           networkMessage.payload.contains("\"type\":\"call_audio\"") ||
@@ -813,13 +717,12 @@ class MeshForegroundService : Service() {
         scope.launch {
             var currentBleNodes = emptyList<MeshNode>()
             var currentWifiNodes = emptyMap<String, String>()
-            var currentCloudNodes = emptyList<MeshNode>()
 
             fun updateCombinedNodes() {
                 val wifiNodes = currentWifiNodes.map { (ip, name) -> 
                     MeshNode(id = ip, name = name, signalStrength = 100) 
                 }
-                val combined = (currentBleNodes + wifiNodes + currentCloudNodes).distinctBy { it.id }
+                val combined = (currentBleNodes + wifiNodes).distinctBy { it.id }
                 val isWifi = currentWifiNodes.isNotEmpty()
                 com.aetherweb.app.MeshNetworkManager._uiState.value = com.aetherweb.app.MeshNetworkManager._uiState.value.copy(
                     connectedNodes = combined,
@@ -868,12 +771,6 @@ class MeshForegroundService : Service() {
                 }
             }
 
-            scope.launch {
-                LifelineManager.cloudConnectedNodes.collect { cloudNodes ->
-                    currentCloudNodes = cloudNodes
-                    updateCombinedNodes()
-                }
-            }
         }
 
 
@@ -952,9 +849,6 @@ class MeshForegroundService : Service() {
             }
         }
 
-        // #3 Parallel 5G Cellular Keep-Alive: keep 5G active alongside Local Wi-Fi without bindProcessToNetwork
-        LifelineManager.ensureCellularKeepAlive(applicationContext)
-
         scope.launch {
             manager.bleMeshManager?.incomingPackets?.collect { json ->
                 processIncomingJson(json)
@@ -1012,9 +906,6 @@ class MeshForegroundService : Service() {
                         }
                         // Broadcast unencrypted so discovering devices without room keys can read it
                         MeshNetworkManager.meshRouter.routeLocalMessage(hs.toString(), encrypt = false)
-                    } else if (currentState.autoShareHotspotOverBle) {
-                        // #2 BLE Physical Radar + 5G Instant Room: advertise 6-digit roomPin over BLE even when Hotspot is OFF
-                        manager.bleMeshManager?.updateWifiBridgeCredentials("5G_PROXIMITY", "", "", pin)
                     }
                 } catch (e: Exception) {}
                 kotlinx.coroutines.delay(15000L)
@@ -1222,10 +1113,6 @@ class MeshForegroundService : Service() {
                     try {
                         MeshNetworkManager.initialize(applicationContext)
                         MeshNetworkManager.bleMeshManager?.startScanning()
-                        val pin = MeshNetworkManager.uiState.value.webSessionPin.ifBlank {
-                            LifelineManager.loadOrInitSavedPin(applicationContext)
-                        }
-                        MeshNetworkManager.bleMeshManager?.updateWifiBridgeCredentials("5G_PROXIMITY", "", "", pin)
                         MeshNetworkManager.wifiSocketManager?.triggerImmediateDiscovery()
                         refreshLocalIpImmediately()
                         MeshNetworkManager._uiState.update { it.copy(isScanning = true, isConnected = true) }

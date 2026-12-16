@@ -44,14 +44,13 @@ import com.aetherweb.app.ui.components.WhatsAppSubtleText
 import java.net.URLEncoder
 
 /**
- * In-App Offline & Long-Distance WebRTC HD Video/Voice Call Screen (Zero Extra Native SDK Bloat).
+ * In-App Pure Local-First WebRTC HD Video/Voice Call Screen (Zero Extra Native SDK Bloat).
  *
  * Supports:
  * 1. **1-Tap Direct Room Ringing**: Caller & Callee join the exact same `roomSlug` on `explicitHostIp:8443`
  *    with zero QR/PIN typing (supports both Video & Audio-Only).
- * 2. **Browser-First QR Join**: Any iPhone, Android, or Laptop browser joins the exact same call at
- *    `https://<hostIp>:8443/video` — or downloads a standalone `AirChat-Video-Call.html` for serverless PIN calls!
- * 3. **Long-Distance Serverless P2P**: 6-digit Room PIN SDP exchange over `ntfy.sh` + STUN.
+ * 2. **Browser-First QR Join**: Any iPhone, Android, or Laptop browser on the same Wi-Fi/Hotspot joins
+ *    the exact same call at `https://<hostIp>:8443/video`.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -65,19 +64,10 @@ fun WebRtcVideoCallScreen(
 ) {
     val context = LocalContext.current
     val intercomState by IntercomEngine.state.collectAsStateWithLifecycle()
-    var isRemoteMode by remember { mutableStateOf(initialRemoteMode) }
     var roomSlug by remember {
-        mutableStateOf(
-            if (initialRemoteMode) {
-                uiState.webSessionPin.ifBlank { (100000..999999).random().toString() }
-            } else {
-                initialRoomName.ifBlank { "home" }
-            }
-        )
+        mutableStateOf(initialRoomName.ifBlank { "home" })
     }
     var showQrDialog by remember { mutableStateOf(false) }
-    var showRemotePinDialog by remember { mutableStateOf(false) }
-    var pinDraft by remember(roomSlug) { mutableStateOf(roomSlug) }
 
     var hasPermissions by remember {
         mutableStateOf(
@@ -123,10 +113,6 @@ fun WebRtcVideoCallScreen(
     val encodedName = remember(myName) {
         try { URLEncoder.encode(myName, "UTF-8") } catch (_: Exception) { "Room" }
     }
-    val relayBase = remember {
-        try { URLEncoder.encode(LifelineManager.loadOrInitRelayBaseUrl(context), "UTF-8") } catch (_: Exception) { "https%3A%2F%2Fntfy.sh" }
-    }
-
     // If ringing/answering a peer, connect directly to caller's signaling host; otherwise local/discovered host
     val signalingHost = remember(explicitHostIp, uiState.isHotspotActive, uiState.discoveredHostIp) {
         explicitHostIp?.takeIf { it.isNotBlank() }
@@ -134,16 +120,14 @@ fun WebRtcVideoCallScreen(
             ?: "127.0.0.1"
     }
 
-    val activeUrl = remember(isRemoteMode, roomSlug, signalingHost, encodedName, relayBase, audioOnly) {
-        val modeParam = if (isRemoteMode) "remote" else "local"
+    val activeUrl = remember(roomSlug, signalingHost, encodedName, audioOnly) {
         val audioFlag = if (audioOnly) "&audioOnly=1" else ""
-        "https://$signalingHost:${PortalCertManager.HTTPS_PORT}/video?mode=$modeParam&room=$roomSlug&name=$encodedName&relay=$relayBase$audioFlag"
+        "https://$signalingHost:${PortalCertManager.HTTPS_PORT}/video?mode=local&room=$roomSlug&name=$encodedName$audioFlag"
     }
 
-    val guestShareUrl = remember(isRemoteMode, roomSlug, hostIp, audioOnly) {
-        val modeParam = if (isRemoteMode) "remote" else "local"
+    val guestShareUrl = remember(roomSlug, hostIp, audioOnly) {
         val audioFlag = if (audioOnly) "&audioOnly=1" else ""
-        "https://$hostIp:${PortalCertManager.HTTPS_PORT}/video?mode=$modeParam&room=$roomSlug$audioFlag"
+        "https://$hostIp:${PortalCertManager.HTTPS_PORT}/video?mode=local&room=$roomSlug$audioFlag"
     }
 
     val downloadBrowserFileUrl = remember(hostIp) {
@@ -177,7 +161,6 @@ fun WebRtcVideoCallScreen(
                     Text(
                         text = when {
                             outgoing != null -> outgoing.status
-                            isRemoteMode -> "Remote P2P Video #$roomSlug"
                             audioOnly -> "Local Wi-Fi HD Voice"
                             else -> "Local Wi-Fi HD Video"
                         },
@@ -187,7 +170,7 @@ fun WebRtcVideoCallScreen(
                         maxLines = 1
                     )
                     Text(
-                        text = if (isRemoteMode) "Serverless 6-Digit PIN • Direct P2P" else "0 MB Data • Works on Chrome, Safari & Laptops",
+                        text = "0 MB Data • Works on Chrome, Safari & Laptops",
                         color = WhatsAppGreen,
                         fontSize = 11.sp,
                         maxLines = 1
@@ -201,64 +184,7 @@ fun WebRtcVideoCallScreen(
                 }
             }
 
-            // Mode Switcher: Nearby House/Hotel Wi-Fi vs. Long-Distance 6-Digit Room
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0F1920))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    onClick = {
-                        isRemoteMode = false
-                        if (roomSlug.all { it.isDigit() }) roomSlug = "home"
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (!isRemoteMode) WhatsAppGreen.copy(alpha = 0.2f) else Color(0xFF1A252C),
-                    border = BorderStroke(1.dp, if (!isRemoteMode) WhatsAppGreen else Color(0xFF26353E)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 40.dp)
-                        .testTag("webrtc_mode_local")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Default.Wifi, contentDescription = null, tint = if (!isRemoteMode) WhatsAppGreen else WhatsAppSubtleText, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("House / Local Wi-Fi", color = if (!isRemoteMode) Color.White else WhatsAppSubtleText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                Surface(
-                    onClick = { showRemotePinDialog = true },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isRemoteMode) Color(0xFF38BDF8).copy(alpha = 0.2f) else Color(0xFF1A252C),
-                    border = BorderStroke(1.dp, if (isRemoteMode) Color(0xFF38BDF8) else Color(0xFF26353E)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 40.dp)
-                        .testTag("webrtc_mode_remote")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Default.Public, contentDescription = null, tint = if (isRemoteMode) Color(0xFF38BDF8) else WhatsAppSubtleText, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (isRemoteMode) "Remote #$roomSlug" else "Long-Distance PIN",
-                            color = if (isRemoteMode) Color.White else WhatsAppSubtleText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
+            // Pure Local-First Wi-Fi P2P HD Video (zero cloud relay)
 
             // Embedded Hardware-Accelerated WebRTC Surface
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -391,47 +317,6 @@ fun WebRtcVideoCallScreen(
             confirmButton = {
                 TextButton(onClick = { showQrDialog = false }) {
                     Text("Done", color = WhatsAppGreen, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
-    }
-
-    if (showRemotePinDialog) {
-        AlertDialog(
-            onDismissRequest = { showRemotePinDialog = false },
-            containerColor = Color(0xFF131C21),
-            title = { Text("Long-Distance Direct P2P Video", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Enter the same 6-digit Room PIN on both phones or browsers. Only 2 tiny setup packets cross the bridge; video & audio stream directly peer-to-peer.",
-                        color = WhatsAppSubtleText,
-                        fontSize = 12.5.sp
-                    )
-                    OutlinedTextField(
-                        value = pinDraft,
-                        onValueChange = { pinDraft = it.filter { ch -> ch.isLetterOrDigit() }.take(8) },
-                        label = { Text("6-Digit Room PIN") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        roomSlug = pinDraft.ifBlank { (100000..999999).random().toString() }
-                        isRemoteMode = true
-                        showRemotePinDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color.Black)
-                ) {
-                    Text("Join Video Room", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRemotePinDialog = false }) {
-                    Text("Cancel", color = WhatsAppSubtleText)
                 }
             }
         )

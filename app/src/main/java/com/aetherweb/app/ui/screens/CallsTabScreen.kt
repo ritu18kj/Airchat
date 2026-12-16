@@ -19,7 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -34,6 +33,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Tab 2: Pure Local-First Voice & Video Hub.
+ *
+ * Clean, zero-bloat local communication console:
+ * 1. Always-On Local Wi-Fi Walkie-Talkie PTT (with Room Passcode + Hardware AEC + Headset Routing)
+ * 2. Local HD Video Call (App-to-App or Browser QR, 0 MB internet) & Multi-Peer Group Voice Room
+ * 3. Discovered Wi-Fi Devices with 1-Tap Direct Voice / Video Ring
+ * 4. Nearby Mesh Peers & Recent Offline Call History
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CallsTabScreen(
@@ -41,27 +49,21 @@ fun CallsTabScreen(
     callLogs: List<CallLogEntity>,
     onInitiateCall: (nodeId: String, name: String, isVideo: Boolean) -> Unit,
     onOpenVoiceRoom: () -> Unit = {},
-    onOpenVisualAssist: (peerName: String?) -> Unit = {},
     onOpenWebRtcVideo: (remoteMode: Boolean) -> Unit = {},
-    onRingRoomPeer: (peer: IntercomRoomPeer, isVideo: Boolean) -> Unit = { _, _ -> },
-    onOpenFamilySetup: () -> Unit = {}
+    onRingRoomPeer: (peer: IntercomRoomPeer, isVideo: Boolean) -> Unit = { _, _ -> }
 ) {
-    val context = LocalContext.current
     val intercomState by IntercomEngine.state.collectAsStateWithLifecycle()
-    val familyHubState by FamilyHubManager.state.collectAsStateWithLifecycle()
-    val dataGuard by CellularBridgeClient.guardState.collectAsStateWithLifecycle()
-
     var showSelectContactSheet by remember { mutableStateOf(false) }
     val timeFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0B141A))) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp)
         ) {
-            // 1. Instant 3-Floor Walkie-Talkie & Room Intercom Console (Background Always-Ready)
+            // 1. Instant Walkie-Talkie & Local Intercom Console
             item {
                 IntercomWalkieCard(
                     uiState = uiState,
@@ -70,11 +72,12 @@ fun CallsTabScreen(
                 )
             }
 
-            // 2. Crisp 2-Column Video Row: Browser/Offline HD Video + 1-Bar 10k Visual Assist
+            // 2. Clean 2-Column Equal-Height Action Row: Local HD Video + Group Voice Room
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
                         .padding(bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -85,6 +88,7 @@ fun CallsTabScreen(
                         border = BorderStroke(1.dp, Color(0xFF25D366).copy(alpha = 0.5f)),
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .testTag("calls_hd_video_room_card")
                     ) {
                         Column(
@@ -98,21 +102,22 @@ fun CallsTabScreen(
                                     .background(Color(0xFF25D366).copy(alpha = 0.18f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Videocam, contentDescription = "HD Video Call", tint = Color(0xFF25D366), modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Videocam, contentDescription = "Local HD Video", tint = Color(0xFF25D366), modifier = Modifier.size(20.dp))
                             }
-                            Text("HD Video Room", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
-                            Text("Phone & Browser (0 MB Wi-Fi or PIN)", color = Color(0xFF9FB4C0), fontSize = 11.sp, maxLines = 2)
+                            Text("Local HD Video", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                            Text("App or Browser QR • 0 MB Wi-Fi", color = Color(0xFF9FB4C0), fontSize = 11.sp, maxLines = 2)
                         }
                     }
 
                     Surface(
-                        onClick = { onOpenVisualAssist(null) },
+                        onClick = onOpenVoiceRoom,
                         shape = RoundedCornerShape(16.dp),
                         color = Color(0xFF0F242E),
                         border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f)),
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("calls_visual_assist_hero")
+                            .fillMaxHeight()
+                            .testTag("calls_voice_room_row")
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
@@ -125,115 +130,20 @@ fun CallsTabScreen(
                                     .background(Color(0xFF38BDF8).copy(alpha = 0.18f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Draw, contentDescription = "10 kbps Visual Assist", tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.RecordVoiceOver, contentDescription = "Group Voice Room", tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
                             }
-                            Text("10k Visual Assist", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
-                            Text("1-bar 25 KB snap + live draw", color = Color(0xFF9FB4C0), fontSize = 11.sp, maxLines = 2)
+                            Text("Group Voice Room", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                            Text("Multi-peer live LAN audio", color = Color(0xFF9FB4C0), fontSize = 11.sp, maxLines = 2)
                         }
                     }
                 }
             }
 
-            // 3. One-SIM Family Hub Card + Quick 15s Building Setup Trigger
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF102028),
-                    border = BorderStroke(
-                        1.dp,
-                        if (familyHubState.isHubModeEnabled || familyHubState.hasDiscoveredLocalHub) {
-                            Color(0xFF38BDF8).copy(alpha = 0.6f)
-                        } else {
-                            Color(0xFF23323B)
-                        }
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                        .testTag("calls_family_sim_hub_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF38BDF8).copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.SimCard, contentDescription = "Family SIM Hub", tint = Color(0xFF38BDF8), modifier = Modifier.size(19.dp))
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (familyHubState.hasDiscoveredLocalHub && !familyHubState.isHubModeEnabled) {
-                                        "Linked to ${familyHubState.discoveredHubName} Hub"
-                                    } else {
-                                        "1-SIM Family Hub"
-                                    },
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.5.sp
-                                )
-                                Text(
-                                    text = if (familyHubState.isHubModeEnabled) {
-                                        "Serving ₹0-SIM family phones • ${dataGuard.usedKb} KB / ${dataGuard.budgetCapMb} MB cap"
-                                    } else if (familyHubState.hasDiscoveredLocalHub) {
-                                        "This ₹0-SIM phone can reach long-distance via your family's 1 SIM"
-                                    } else {
-                                        "Pay for 1 SIM, not 4 — zero background drain"
-                                    },
-                                    color = WhatsAppSubtleText,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            Switch(
-                                checked = familyHubState.isHubModeEnabled,
-                                onCheckedChange = { FamilyHubManager.setHubModeEnabled(context, it) },
-                                modifier = Modifier.testTag("calls_family_hub_switch")
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (familyHubState.isHubModeEnabled) {
-                                    "Forwarded: ${familyHubState.proxiedMessagesCount} packets"
-                                } else {
-                                    "Mode: ${familyHubState.selectedScenario.replaceFirstChar { it.uppercase() }}"
-                                },
-                                color = Color(0xFF38BDF8),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            TextButton(
-                                onClick = onOpenFamilySetup,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                modifier = Modifier.testTag("calls_reopen_setup_btn")
-                            ) {
-                                Icon(Icons.Default.Tune, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("15s Room Setup", color = WhatsAppGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Discovered House / Hotel Rooms with 1-Tap Direct Video & Voice Ring!
+            // 3. Discovered Wi-Fi Devices with 1-Tap Direct Voice & Video Ring
             if (intercomState.peers.isNotEmpty()) {
                 item {
                     Text(
-                        text = "Rooms on Wi-Fi (${intercomState.peers.size}) — 1-Tap Ring",
+                        text = "Devices on Wi-Fi (${intercomState.peers.size}) — 1-Tap Ring",
                         style = MaterialTheme.typography.titleSmall,
                         color = Color(0xFF38BDF8),
                         fontWeight = FontWeight.Bold,
@@ -272,7 +182,7 @@ fun CallsTabScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(roomPeer.roomLabel, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                                 Text(
-                                    text = if (roomPeer.isHub) "1-SIM Family Hub • ${roomPeer.ip}" else "${roomPeer.via} • Auto-Hear ${if (roomPeer.autoHear) "ON" else "Muted"}",
+                                    text = "${roomPeer.via} • Auto-Hear ${if (roomPeer.autoHear) "ON" else "Muted"}",
                                     color = WhatsAppSubtleText,
                                     fontSize = 11.5.sp
                                 )
@@ -294,50 +204,7 @@ fun CallsTabScreen(
                 }
             }
 
-            // 5. Live Group Voice Room Entry (consolidated inside Calls tab)
-            item {
-                Surface(
-                    onClick = onOpenVoiceRoom,
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF131C21),
-                    border = BorderStroke(1.dp, Color(0xFF25D366).copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 12.dp)
-                        .testTag("calls_voice_room_row")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF25D366).copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Mic, contentDescription = "Voice Room", tint = Color(0xFF25D366), modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            "Group Voice Room",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            "Open",
-                            color = Color(0xFF25D366),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            }
-
-            // Connected Mesh Peers Quick Bar
+            // 4. Connected Mesh Peers Quick Bar
             item {
                 Text(
                     text = "Nearby Mesh (${uiState.connectedNodes.size})",
@@ -351,7 +218,8 @@ fun CallsTabScreen(
             if (uiState.connectedNodes.isEmpty()) {
                 item {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF131C21)),
+                        border = BorderStroke(1.dp, Color(0xFF1F2C34)),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
                     ) {
@@ -367,9 +235,9 @@ fun CallsTabScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Connect phones to the same Wi-Fi router or hotspot to see rooms & peers.",
+                                text = "Join the same Wi-Fi router or open the Browser QR from Network tab — zero internet needed.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = WhatsAppSubtleText
                             )
                         }
                     }
@@ -379,7 +247,8 @@ fun CallsTabScreen(
                     val displayName = uiState.knownUsers[node.id] ?: node.name
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        color = Color(0xFF131C21),
+                        border = BorderStroke(1.dp, Color(0xFF1F2C34)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
@@ -405,11 +274,11 @@ fun CallsTabScreen(
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(displayName, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                Text(displayName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(modifier = Modifier.size(7.dp).background(Color(0xFF25D366), CircleShape))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Available for HD Voice & Video", fontSize = 12.sp, color = Color(0xFF8696A0))
+                                    Text("Ready for Local Voice & HD Video", fontSize = 12.sp, color = Color(0xFF8696A0))
                                 }
                             }
                             IconButton(
@@ -429,13 +298,13 @@ fun CallsTabScreen(
                 }
             }
 
-            // Recent Calls Section
+            // 5. Recent Offline Calls
             item {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = "Recent Calls",
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = Color.White,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
@@ -446,16 +315,16 @@ fun CallsTabScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 28.dp),
+                            .padding(vertical = 24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
-                            Icons.Default.PhoneCallback,
+                            Icons.Default.Call,
                             contentDescription = null,
                             tint = Color(0xFF8696A0),
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(38.dp)
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "No recent call history",
                             color = Color(0xFF8696A0),
@@ -463,7 +332,7 @@ fun CallsTabScreen(
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Calls made over offline Wi-Fi will appear here.",
+                            text = "Local Wi-Fi voice & video calls appear here.",
                             color = Color(0xFF8696A0).copy(alpha = 0.7f),
                             fontSize = 12.sp
                         )
@@ -480,24 +349,24 @@ fun CallsTabScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
+                                .size(46.dp)
+                                .background(Color(0xFF1F2C34), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = log.peerName.take(1).uppercase().ifBlank { "P" },
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontSize = 17.sp,
+                                color = Color.White
                             )
                         }
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = log.peerName.ifBlank { "Nearby Peer" },
-                                fontSize = 16.sp,
+                                text = log.peerName.ifBlank { "Nearby Device" },
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (log.callType == "MISSED") Color(0xFFEA4335) else MaterialTheme.colorScheme.onSurface
+                                color = if (log.callType == "MISSED") Color(0xFFEA4335) else Color.White
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 when (log.callType) {
@@ -508,7 +377,7 @@ fun CallsTabScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 val dateStr = timeFormat.format(Date(log.timestamp))
                                 val durStr = if (log.durationSeconds > 0) " • ${log.durationSeconds / 60}m ${log.durationSeconds % 60}s" else ""
-                                Text(text = "$dateStr$durStr", fontSize = 13.sp, color = Color(0xFF8696A0))
+                                Text(text = "$dateStr$durStr", fontSize = 12.5.sp, color = Color(0xFF8696A0))
                             }
                         }
                         IconButton(onClick = { onInitiateCall(log.peerId, log.peerName, log.isVideo) }) {
@@ -519,7 +388,7 @@ fun CallsTabScreen(
                             )
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                    HorizontalDivider(color = Color(0xFF1F2C34))
                 }
             }
         }
@@ -527,7 +396,7 @@ fun CallsTabScreen(
         FloatingActionButton(
             onClick = { showSelectContactSheet = true },
             containerColor = Color(0xFF25D366),
-            contentColor = Color.White,
+            contentColor = Color.Black,
             shape = CircleShape,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -540,10 +409,11 @@ fun CallsTabScreen(
         if (showSelectContactSheet) {
             AlertDialog(
                 onDismissRequest = { showSelectContactSheet = false },
-                title = { Text("Ring a Room or Contact", fontWeight = FontWeight.Bold) },
+                containerColor = Color(0xFF131C21),
+                title = { Text("Ring a Nearby Device", color = Color.White, fontWeight = FontWeight.Bold) },
                 text = {
                     if (intercomState.peers.isEmpty() && uiState.connectedNodes.isEmpty()) {
-                        Text("No rooms or peers detected yet. Connect another phone to the same Wi-Fi router or hotspot.", color = Color(0xFF8696A0))
+                        Text("No peers on Wi-Fi yet. Join the same Wi-Fi router or open Browser QR from the Network tab.", color = Color(0xFF8696A0))
                     } else {
                         Column {
                             intercomState.peers.forEach { roomPeer ->
@@ -565,8 +435,8 @@ fun CallsTabScreen(
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(roomPeer.roomLabel, fontWeight = FontWeight.SemiBold)
-                                        Text("1-Tap HD Video Call (0 MB)", fontSize = 12.sp, color = Color(0xFF8696A0))
+                                        Text(roomPeer.roomLabel, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                        Text("1-Tap Local HD Video (0 MB)", fontSize = 12.sp, color = Color(0xFF8696A0))
                                     }
                                     Icon(Icons.Default.Videocam, contentDescription = null, tint = Color(0xFF25D366))
                                 }
@@ -591,7 +461,7 @@ fun CallsTabScreen(
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(name, fontWeight = FontWeight.SemiBold)
+                                        Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
                                         Text("Direct Wi-Fi Call", fontSize = 12.sp, color = Color(0xFF8696A0))
                                     }
                                     Icon(Icons.Default.Call, contentDescription = null, tint = Color(0xFF25D366))
@@ -602,7 +472,7 @@ fun CallsTabScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = { showSelectContactSheet = false }) {
-                        Text("Cancel")
+                        Text("Cancel", color = WhatsAppSubtleText)
                     }
                 }
             )

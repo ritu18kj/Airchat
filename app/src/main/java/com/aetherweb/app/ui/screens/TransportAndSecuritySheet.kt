@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aetherweb.app.BleMeshManager
-import com.aetherweb.app.CellularBridgeClient
 import com.aetherweb.app.MeshState
 import com.aetherweb.app.MeshStorageManager
 import com.aetherweb.app.MeshViewModel
@@ -38,7 +37,7 @@ import com.aetherweb.app.ui.components.WhatsAppSubtleText
 
 /**
  * Minimal Signal/Bitchat-style Settings sheet:
- * 5 Essential Blocks (Profile, Power Mode 3-way pill, Internet Bridge, Privacy & Lock, SOS)
+ * 4 Pure Local-First Blocks (Profile, Power Mode 3-way pill, Privacy & Lock, SOS)
  * + 1 Collapsible "Advanced ▸" drawer for maintenance & power-user controls.
  */
 @Composable
@@ -61,7 +60,6 @@ fun TransportAndSecuritySheet(
     }
     var showAdvanced by remember { mutableStateOf(false) }
 
-    val dataGuard by CellularBridgeClient.guardState.collectAsStateWithLifecycle()
     val isEcoActive = uiState.bleDutyCycleLabel.contains("Standby") || uiState.bleDutyCycleLabel.contains("Saver") || uiState.bleDutyCycleLabel.contains("10%")
     val isSosBoostActive = uiState.bleDutyCycleLabel.contains("SOS") || uiState.bleDutyCycleLabel.contains("92%")
     // 0 = Eco Standby (10%), 1 = Active Mesh, 2 = SOS Boost, 3 = Sleep
@@ -248,150 +246,7 @@ fun TransportAndSecuritySheet(
                     }
                 }
 
-                // 1B. Zero-Drain Cellular Bridge & Host Data Guard
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = cardBg),
-                    border = BorderStroke(1.dp, if (dataGuard.isPausedByBudget) Color(0xFFFF5252).copy(alpha = 0.55f) else dividerColor)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    Icons.Default.Shield,
-                                    contentDescription = null,
-                                    tint = if (dataGuard.isBridgeEnabled && !dataGuard.isPausedByBudget) WhatsAppGreen else Color(0xFFFFAB40),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column {
-                                    Text("Zero-Drain Host Data Guard", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        text = "${dataGuard.usedKb} KB shared / ${dataGuard.budgetCapMb} MB cap • 0 KB OS drain",
-                                        color = WhatsAppSubtleText,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = dataGuard.isBridgeEnabled,
-                                onCheckedChange = { CellularBridgeClient.setBridgeEnabled(it) },
-                                modifier = Modifier.testTag("host_data_guard_switch")
-                            )
-                        }
-
-                        LinearProgressIndicator(
-                            progress = { dataGuard.usageFraction },
-                            color = if (dataGuard.isPausedByBudget) Color(0xFFFF5252) else WhatsAppGreen,
-                            trackColor = Color(0xFF1F2C34),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(5, 15, 50).forEach { capMb ->
-                                val selected = dataGuard.budgetCapMb == capMb
-                                Surface(
-                                    onClick = { CellularBridgeClient.setBudgetCapMb(capMb) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) WhatsAppGreen.copy(alpha = 0.2f) else Color(0xFF0B141B),
-                                    border = BorderStroke(1.dp, if (selected) WhatsAppGreen else dividerColor),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 36.dp)
-                                        .testTag("data_guard_cap_${capMb}mb")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = "$capMb MB",
-                                            color = if (selected) WhatsAppGreen else Color(0xFFD1D7DB),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                            TextButton(
-                                onClick = { CellularBridgeClient.resetSessionCounters() },
-                                modifier = Modifier.testTag("data_guard_reset_btn")
-                            ) {
-                                Text("Reset", color = skyBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                // 2. Internet Bridge (Switch + inline PIN badge, expands PIN editor only when ON)
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = cardBg),
-                    border = BorderStroke(1.dp, dividerColor)
-                ) {
-                    Column {
-                        CompactSwitchRow(
-                            icon = Icons.Default.Public,
-                            iconTint = if (uiState.isCloudBridgeEnabled) skyBlue else WhatsAppSubtleText,
-                            label = "Internet Bridge",
-                            badge = if (uiState.isCloudBridgeEnabled) uiState.webSessionPin else null,
-                            checked = uiState.isCloudBridgeEnabled,
-                            onCheckedChange = { enabled ->
-                                viewModel.toggleCloudBridge(enabled = enabled, customPin = pinInput)
-                            },
-                            testTag = "cloud_bridge_switch"
-                        )
-                        AnimatedVisibility(visible = uiState.isCloudBridgeEnabled) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 48.dp, end = 14.dp, bottom = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = pinInput,
-                                    onValueChange = { pinInput = it.filter { ch -> ch.isLetterOrDigit() }.take(10) },
-                                    singleLine = true,
-                                    placeholder = { Text("PIN") },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = {
-                                    val pin = pinInput.trim().ifBlank { "482910" }
-                                    viewModel.toggleCloudBridge(enabled = true, customPin = pin)
-                                    Toast.makeText(context, "PIN $pin", Toast.LENGTH_SHORT).show()
-                                }) {
-                                    Text("Set", color = skyBlue, fontWeight = FontWeight.Bold)
-                                }
-                                TextButton(onClick = {
-                                    val pin = pinInput.trim().ifBlank { "482910" }
-                                    viewModel.verifyCloudBridgeRoundTrip(pin)
-                                    Toast.makeText(context, "Testing...", Toast.LENGTH_SHORT).show()
-                                }) {
-                                    Text("Test", color = WhatsAppGreen, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                }
+                // Pure Zero-Cloud Local-First: no Data Guard or Internet Cloud Bridge exposed in Settings.
 
                 // 3. Privacy & Lock (Room PIN · Ghost · Room Limit ▸)
                 Card(
