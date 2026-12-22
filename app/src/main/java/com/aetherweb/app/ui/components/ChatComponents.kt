@@ -643,10 +643,6 @@ fun ChatInput(
     onSendMessage: (String) -> Unit,
     onFilePick: () -> Unit,
     onCameraClick: () -> Unit = {},
-    onPollClick: () -> Unit = {},
-    onIdeClick: (() -> Unit)? = null,
-    onWhiteboardClick: (() -> Unit)? = null,
-    onGatewayClick: (() -> Unit)? = null,
     onClipboardPushClick: (() -> Unit)? = null,
     onMicClick: () -> Unit,
     onCancelRecording: () -> Unit = onMicClick,
@@ -744,7 +740,7 @@ fun ChatInput(
                         Box {
                             IconButton(
                                 onClick = { showAttachMenu = true },
-                                modifier = Modifier.size(38.dp).testTag("composer_plus_button")
+                                modifier = Modifier.testTag("composer_plus_button")
                             ) {
                                 Icon(
                                     Icons.Default.AddCircleOutline,
@@ -801,8 +797,7 @@ fun ChatInput(
 
                         // Photo picker icon
                         IconButton(
-                            onClick = onCameraClick,
-                            modifier = Modifier.size(36.dp)
+                            onClick = onCameraClick
                         ) {
                             Icon(
                                 Icons.Default.PhotoCamera,

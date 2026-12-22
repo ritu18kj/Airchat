@@ -71,6 +71,25 @@ object MeshNetworkManager {
     var webSessionSaltHex: String = ""
     var webSessionFingerprint: String = ""
 
+    private const val PREFS_NAME = "airchat_local_prefs"
+    private const val KEY_ROOM_PIN = "room_pin"
+
+    fun loadOrInitSavedPin(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_ROOM_PIN, "")?.trim().orEmpty()
+        if (saved.length in 4..8) return saved
+        val generated = String.format("%06d", (100000..999999).random())
+        prefs.edit().putString(KEY_ROOM_PIN, generated).apply()
+        return generated
+    }
+
+    fun savePinPreference(context: Context, pin: String) {
+        val clean = pin.trim()
+        if (clean.isEmpty()) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ROOM_PIN, clean).apply()
+    }
+
     fun initializeWebSessionKeys(
         regenerate: Boolean = false,
         context: Context? = null,
@@ -81,12 +100,12 @@ object MeshNetworkManager {
             webSessionPin = when {
                 !customPin.isNullOrBlank() -> customPin.trim()
                 regenerate -> String.format("%06d", (100000..999999).random())
-                context != null -> LifelineManager.loadOrInitSavedPin(context)
+                context != null -> loadOrInitSavedPin(context)
                 webSessionPin.isNotBlank() -> webSessionPin
                 else -> String.format("%06d", (100000..999999).random())
             }
             if (context != null) {
-                LifelineManager.savePinPreference(context, webSessionPin)
+                savePinPreference(context, webSessionPin)
             }
             val derived = CryptoManager.deriveKeyFromPin(webSessionPin, webSessionSalt)
             webSessionKey = derived
@@ -102,7 +121,7 @@ object MeshNetworkManager {
                     isWebE2eeArmed = true
                 )
             }
-            android.util.Log.i("MeshNetworkManager", "E2EE WebCrypto initialized. PIN: $webSessionPin, Fingerprint: $webSessionFingerprint")
+            android.util.Log.i("MeshNetworkManager", "Web session PIN initialized. PIN: $webSessionPin, Fingerprint: $webSessionFingerprint")
         }
     }
 
@@ -737,12 +756,12 @@ class MeshForegroundService : Service() {
                 }
             }
 
-            // Storage Footprint: Enforce 100MB threshold with periodic automatic background pruner sweeps
+            // Storage Footprint: Enforce 1 GB threshold with periodic automatic background pruner sweeps
             scope.launch {
                 while (isActive) {
                     try {
                         val result = com.aetherweb.app.MeshStorageManager.pruneCacheSweep(applicationContext)
-                        val summary = "Cache: ${com.aetherweb.app.MeshStorageManager.formatFileSize(result.currentCacheSizeBytes)} / 100 MB (${result.currentFileCount} files)"
+                        val summary = "Cache: ${com.aetherweb.app.MeshStorageManager.formatFileSize(result.currentCacheSizeBytes)} / 1 GB (${result.currentFileCount} files)"
                         com.aetherweb.app.MeshNetworkManager._uiState.update { 
                             it.copy(
                                 cacheSizeBytes = result.currentCacheSizeBytes,

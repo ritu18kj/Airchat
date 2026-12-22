@@ -71,17 +71,7 @@ class NotificationReceiver : BroadcastReceiver() {
                     // 2. Broadcast to browser WebChat guests if server running
                     MeshNetworkManager.webServerManager?.broadcastMessage(replyText, myUserName)
 
-                    // 3. Relay through Internet Relay if available and targeting a remote mailbox
-                    if (!isGroup && senderId.isNotBlank()) {
-                        InternetRelayManager.sendRemoteEnvelope(
-                            targetPublicKeyOrMailbox = senderId,
-                            payloadJson = replyText,
-                            recipientName = senderName,
-                            isEmergency = false
-                        )
-                    }
-
-                    // 4. Persist to local Room database
+                    // 3. Persist to local Room database
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
                             MeshChatDatabase.getDatabase(context.applicationContext).chatDao().insertMessage(

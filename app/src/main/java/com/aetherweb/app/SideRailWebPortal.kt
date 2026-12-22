@@ -184,7 +184,7 @@ object SideRailWebPortal {
 <div class="drop-overlay" id="dropOverlay">
   <div class="big">📂</div>
   <div class="title">Drop any file to send uncompressed</div>
-  <div class="sub">Streams over local Wi-Fi at full LAN speed · 0 MB internet · No size cap</div>
+  <div class="sub">Streams over local Wi-Fi at full LAN speed · 0 MB internet · Uncompressed</div>
 </div>
 
 <div class="shell">

@@ -114,11 +114,6 @@ data class MeshState(
     val discoveredHostPwd: String? = null,
     val discoveredHostIp: String? = null,
     val discoveredRoomPin: String? = null, // 6-digit Room PIN discovered over BLE 0xFEAC for instant 5G join
-    val canvasPaths: List<DrawPath> = emptyList(),
-    val lasers: Map<String, androidx.compose.ui.geometry.Offset> = emptyMap(),
-    val canvasBackground: String = "",
-    val activePoll: PollState? = null,
-    val activeRandomizer: RandomizerState? = null,
     val userLocations: Map<String, LocationMessage> = emptyMap(),
     val sharedMediaType: String = "none",
         val sharedMediaUrl: String = "",
@@ -149,7 +144,6 @@ data class MeshState(
     val bleDutyCycleLabel: String = "Balanced Adaptive (25% Duty)",
     val pinnedMessageId: String? = null, // WhatsApp-style pinned message
     val isAppSleeping: Boolean = false, // Master sleep: no radios, no background work when true
-    val isCloudBridgeEnabled: Boolean = false, // Free 6-Digit PIN Cloud Room Bridge (ntfy.sh)
     val isClientPinLocked: Boolean = false, // True when client APK must enter Host's 6-digit PIN wall
     val remoteRoomPin: String = "", // Host's 6-digit PIN sent in sys_pin_gate
     val favoriteDeviceIps: Set<String> = emptySet(), // LocalSend-style starred LAN IPs probed directly
@@ -196,7 +190,7 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         // Load persisted 6-Digit Room PIN immediately so UI never shows an empty or random ephemeral PIN
-        val savedPin = LifelineManager.loadOrInitSavedPin(application)
+        val savedPin = MeshNetworkManager.loadOrInitSavedPin(application)
         MeshNetworkManager.initializeWebSessionKeys(regenerate = false, context = application, customPin = savedPin)
         // Phase 3: watch for the mesh coming back after an outage — flush queued
         // PENDING messages so nothing typed while "walking away" is ever lost.
@@ -300,7 +294,7 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     val st = MeshNetworkManager._uiState.value
-                    if (st.knownUsers.isNotEmpty() || st.isConnected || st.isCloudBridgeEnabled) {
+                    if (st.knownUsers.isNotEmpty() || st.isConnected) {
                         flushPendingOutbox()
                     }
                 }
@@ -512,11 +506,7 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
 
     fun regenerateWebSecurityKeys(): String {
         MeshNetworkManager.initializeWebSessionKeys(regenerate = true, context = getApplication())
-        val newPin = MeshNetworkManager.uiState.value.webSessionPin
-        if (LifelineManager.isCloudBridgeActive && newPin.isNotBlank()) {
-            LifelineManager.startCloudBridge(getApplication(), newPin)
-        }
-        return newPin
+        return MeshNetworkManager.uiState.value.webSessionPin
     }
 
     fun updateLocalLocation(id: String, name: String, lat: Double, lng: Double) {
@@ -680,34 +670,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         return false
     }
 
-    fun toggleCloudBridge(enabled: Boolean? = null, customPin: String? = null) {
-        val current = uiState.value
-        val next = enabled ?: !current.isCloudBridgeEnabled
-        if (next) {
-            if (current.webSessionPin.isBlank()) {
-                MeshNetworkManager.initializeWebSessionKeys(context = getApplication())
-            }
-            val pinToUse = customPin?.trim()?.takeIf { it.length >= 4 }
-                ?: MeshNetworkManager.uiState.value.webSessionPin.ifBlank {
-                    LifelineManager.loadOrInitSavedPin(getApplication())
-                }
-            MeshNetworkManager.initializeWebSessionKeys(regenerate = false, context = getApplication(), customPin = pinToUse)
-            LifelineManager.startCloudBridge(getApplication(), pinToUse)
-        } else {
-            LifelineManager.stopCloudBridge(persistDisabled = true, context = getApplication())
-        }
-    }
-
-    fun verifyCloudBridgeRoundTrip(customPin: String? = null) {
-        if (uiState.value.webSessionPin.isBlank()) {
-            MeshNetworkManager.initializeWebSessionKeys(context = getApplication())
-        }
-        val pinToUse = customPin?.trim()?.takeIf { it.length >= 4 }
-            ?: MeshNetworkManager.uiState.value.webSessionPin.ifBlank {
-                LifelineManager.loadOrInitSavedPin(getApplication())
-            }
-        LifelineManager.runCloudBridgeSelfTest(getApplication(), pinToUse)
-    }
 
     fun setRoomCapacityLimit(limit: Int) {
         MeshNetworkManager._uiState.update { state ->
@@ -779,29 +741,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * #2 BLE Physical Radar + 5G Instant Room:
-     * Joins a physically nearby peer's 6-digit room over 5G / existing Wi-Fi in 0.2s
-     * without turning on Hotspot or disconnecting from current Wi-Fi.
-     */
-    fun joinDiscovered5GRoom() {
-        val pin = uiState.value.discoveredRoomPin?.trim()
-        if (pin.isNullOrBlank()) return
-        LifelineManager.ensureCellularKeepAlive(getApplication())
-        toggleCloudBridge(enabled = true, customPin = pin)
-        MeshNetworkManager._uiState.update { state ->
-            state.copy(
-                webSessionPin = pin,
-                isCloudBridgeEnabled = true,
-                messages = state.messages + ChatMessage(
-                    senderName = "5G Proximity Bridge",
-                    senderId = "system",
-                    message = "⚡ Joined nearby room (PIN: $pin) via 5G / Internet Bridge! You can stay on your current Wi-Fi/5G without switching hotspots.",
-                    isFromMe = false
-                )
-            )
-        }
-    }
 
     fun disconnectAndCleanup() {
         MeshNetworkManager.hotspotManager?.disconnectFromHotspot()
@@ -947,30 +886,14 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    
-    fun uploadCanvasBackground(uri: android.net.Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val (file, fileName) = MeshStorageManager.saveUriToCache(getApplication(), uri)
-            withContext(Dispatchers.Main) {
-                MeshNetworkManager.webServerManager?.startServer()
-            }
-            val ip = NetworkUtils.getLocalIpAddress()
-            val url = "http://$ip:8080/files/${android.net.Uri.encode(fileName)}"
-            
-            withContext(Dispatchers.Main) {
-                sendCanvasMessage("bg", "", "#000000", 0f, 0f, 10f, url)
-            }
-        }
-    }
 
     suspend fun uploadFile(uri: Uri): String = withContext(Dispatchers.IO) {
         val (originalFile, fileName) = MeshStorageManager.saveUriToCache(getApplication(), uri)
         
-        // Network Throttling & Packet Compression:
-        // If file is an image, compress it adaptively for transmission over 2G / Satellite / BLE mesh
+        // Send uncompressed over local Wi-Fi LAN by default; only compress images when Data Saver is ON
         val isDataSaver = MeshNetworkManager._uiState.value.isDataSaverEnabled
-        val finalFile = if (MeshStorageManager.isImageFile(fileName)) {
-            MeshStorageManager.compressImageForTransfer(getApplication(), originalFile, isDataSaver = isDataSaver)
+        val finalFile = if (isDataSaver && MeshStorageManager.isImageFile(fileName)) {
+            MeshStorageManager.compressImageForTransfer(getApplication(), originalFile, isDataSaver = true)
         } else {
             originalFile
         }
@@ -1013,160 +936,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         return result
     }
 
-    fun sendCanvasMessage(action: String, id: String, color: String, x: Float, y: Float, strokeWidth: Float = 10f, data: String = "") {
-        val canvasPacket = com.aetherweb.app.protocol.MeshPacket.CanvasAction(
-            action = action,
-            id = id,
-            color = color,
-            x = x,
-            y = y,
-            strokeWidth = strokeWidth,
-            data = data
-        )
-        MeshNetworkManager.meshRouter.routePacket(canvasPacket)
-        MeshNetworkManager.webServerManager?.broadcastMessage(canvasPacket.toJsonString(), "Radar")
-        MeshNetworkManager.webServerManager?.broadcastMessage(canvasPacket.toJsonString(), "Canvas")
-        updateLocalCanvas(action, id, color, x, y, strokeWidth)
-    }
-
-    fun updateLocalCanvas(action: String, id: String, color: String, x: Float, y: Float, strokeWidth: Float = 10f, data: String = "", senderId: String = "") {
-        MeshNetworkManager._uiState.update { state ->
-            val paths = state.canvasPaths.toMutableList()
-            var newBg = state.canvasBackground
-            val newLasers = state.lasers.toMutableMap()
-            val isEraser = color == "ERASER"
-            val parsedColor = if (isEraser) androidx.compose.ui.graphics.Color.Transparent else {
-                try { androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(color)) } catch (e: Exception) { androidx.compose.ui.graphics.Color.Black }
-            }
-            if (action == "clear") {
-                paths.clear()
-            } else if (action == "undo") {
-                if (paths.isNotEmpty()) {
-                    paths.removeLast()
-                }
-            } else if (action == "bg") {
-                newBg = data
-            } else if (action == "laser") {
-                newLasers[senderId] = androidx.compose.ui.geometry.Offset(x, y)
-            } else if (action == "start") {
-                paths.add(DrawPath(id, parsedColor, listOf(androidx.compose.ui.geometry.Offset(x, y)), strokeWidth, isEraser, data))
-            } else if (action == "move") {
-                val index = paths.indexOfLast { it.id == id }
-                if (index != -1) {
-                    val oldPath = paths[index]
-                    val newPoints = oldPath.points + androidx.compose.ui.geometry.Offset(x, y)
-                    paths[index] = oldPath.copy(points = newPoints)
-                } else {
-                    paths.add(DrawPath(id, parsedColor, listOf(androidx.compose.ui.geometry.Offset(x, y)), strokeWidth, isEraser, data))
-                }
-            } else if (action == "end") {
-                // Ignore end points to prevent the (0,0) glitch
-            }
-            state.copy(canvasPaths = paths, canvasBackground = newBg, lasers = newLasers)
-        }
-    }
-
-    fun saveCanvasToGallery(context: Context) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val state = uiState.value
-                val width = 1080
-                val height = 1080
-                val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
-                val canvas = android.graphics.Canvas(bitmap)
-                
-                // Draw background
-                canvas.drawColor(android.graphics.Color.WHITE)
-                
-                if (state.canvasBackground.isNotBlank()) {
-                    try {
-                        val url = java.net.URL(state.canvasBackground)
-                        val connection = url.openConnection()
-                        connection.connect()
-                        val input = connection.getInputStream()
-                        val bgBitmap = android.graphics.BitmapFactory.decodeStream(input)
-                        if (bgBitmap != null) {
-                            val srcRect = android.graphics.Rect(0, 0, bgBitmap.width, bgBitmap.height)
-                            val imgAspect = bgBitmap.width.toFloat() / bgBitmap.height.toFloat()
-                            val canvasAspect = width.toFloat() / height.toFloat()
-                            var drawW = width.toFloat()
-                            var drawH = height.toFloat()
-                            if (imgAspect > canvasAspect) {
-                                drawH = width.toFloat() / imgAspect
-                            } else {
-                                drawW = height.toFloat() * imgAspect
-                            }
-                            val left = ((width - drawW) / 2).toInt()
-                            val top = ((height - drawH) / 2).toInt()
-                            val dstRect = android.graphics.Rect(left, top, (left + drawW).toInt(), (top + drawH).toInt())
-                            canvas.drawBitmap(bgBitmap, srcRect, dstRect, null)
-                        }
-                    } catch (e: Exception) {
-                        android.util.Log.e("MeshViewModel", "Failed to load background for saving", e)
-                    }
-                }
-
-                // Draw paths
-                val paint = android.graphics.Paint().apply {
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeCap = android.graphics.Paint.Cap.ROUND
-                    strokeJoin = android.graphics.Paint.Join.ROUND
-                    isAntiAlias = true
-                }
-
-                for (drawPath in state.canvasPaths) {
-                    if (drawPath.points.isEmpty()) continue
-                    
-                    if (drawPath.isEraser) {
-                        paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
-                        paint.color = android.graphics.Color.TRANSPARENT
-                    } else {
-                        paint.xfermode = null
-                        paint.color = android.graphics.Color.argb(
-                            (drawPath.color.alpha * 255).toInt(),
-                            (drawPath.color.red * 255).toInt(),
-                            (drawPath.color.green * 255).toInt(),
-                            (drawPath.color.blue * 255).toInt()
-                        )
-                    }
-                    paint.strokeWidth = drawPath.strokeWidth
-
-                    val androidPath = android.graphics.Path()
-                    androidPath.moveTo(drawPath.points.first().x * width, drawPath.points.first().y * height)
-                    for (i in 1 until drawPath.points.size) {
-                        androidPath.lineTo(drawPath.points[i].x * width, drawPath.points[i].y * height)
-                    }
-                    canvas.drawPath(androidPath, paint)
-                }
-
-                // Save to MediaStore
-                val filename = "MeshCanvas_${System.currentTimeMillis()}.png"
-                val resolver = context.contentResolver
-                val contentValues = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, filename)
-                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES)
-                    }
-                }
-
-                val imageUri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                if (imageUri != null) {
-                    resolver.openOutputStream(imageUri)?.use { out ->
-                        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-                    }
-                    withContext(Dispatchers.Main) {
-                        android.widget.Toast.makeText(context, "Canvas saved to Gallery", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("MeshViewModel", "Error saving canvas", e)
-                withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(context, "Failed to save canvas", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
 
 
     
@@ -1507,126 +1276,6 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
         MeshNetworkManager.webServerManager?.broadcastMessage(sosPayload, "EmergencySOS")
     }
 
-
-    
-    fun rollRandomizer(specificType: String? = null) {
-        val truths = listOf(
-            "What is your biggest fear?",
-            "Who is your secret crush?",
-            "What is the most embarrassing thing you've done?",
-            "Have you ever lied to get out of trouble?",
-            "What is the most embarrassing thing on your phone right now?",
-            "Who in this mesh would you trust with your darkest secret?",
-            "What is a secret talent nobody here knows about?"
-        )
-        val dares = listOf(
-            "Do 10 pushups",
-            "Sing a song out loud",
-            "Let someone draw on your face",
-            "Do an impression of another player",
-            "Send a silly selfie to the mesh chat right now",
-            "Speak in an accent until your next turn",
-            "Dance with no music for 30 seconds"
-        )
-        val isTruth = if (specificType != null) specificType.equals("Truth", ignoreCase = true) else kotlin.random.Random.nextBoolean()
-        val type = if (isTruth) "Truth" else "Dare"
-        val prompt = if (isTruth) truths.random() else dares.random()
-        val id = java.util.UUID.randomUUID().toString()
-        val name = uiState.value.localUserName
-        
-        val randPacket = com.aetherweb.app.protocol.MeshPacket.Randomizer(id = id, rType = type, prompt = prompt, player = name)
-        MeshNetworkManager.meshRouter.routePacket(randPacket)
-        MeshNetworkManager.webServerManager?.broadcastMessage(randPacket.toJsonString(), "Randomizer")
-        
-        MeshNetworkManager._uiState.update { it.copy(activeRandomizer = RandomizerState(id, type, prompt, name)) }
-        
-        // Auto dismiss after 15 seconds
-        kotlinx.coroutines.GlobalScope.launch {
-            kotlinx.coroutines.delay(15000)
-            MeshNetworkManager._uiState.update { if (it.activeRandomizer?.id == id) it.copy(activeRandomizer = null) else it }
-        }
-    }
-
-    fun broadcastCustomRandomizer(type: String, prompt: String) {
-        val id = java.util.UUID.randomUUID().toString()
-        val name = uiState.value.localUserName
-        val randPacket = com.aetherweb.app.protocol.MeshPacket.Randomizer(id = id, rType = type, prompt = prompt, player = name)
-        MeshNetworkManager.meshRouter.routePacket(randPacket)
-        MeshNetworkManager.webServerManager?.broadcastMessage(randPacket.toJsonString(), "Randomizer")
-        MeshNetworkManager._uiState.update { it.copy(activeRandomizer = RandomizerState(id, type, prompt, name)) }
-    }
-
-    fun dismissRandomizer() {
-        MeshNetworkManager._uiState.update { it.copy(activeRandomizer = null) }
-    }
-
-    fun sendCodeSnippet(language: String, code: String, toolTitle: String = "AirChat Interactive Tool") {
-        val toolId = java.util.UUID.randomUUID().toString().take(8)
-        val author = MeshNetworkManager._uiState.value.localUserName
-        // Host on local WebServer
-        WebServerManager.sharedHostedTools[toolId] = WebServerManager.HostedTool(
-            id = toolId,
-            title = toolTitle,
-            author = author,
-            language = language,
-            code = code
-        )
-        val toolJson = org.json.JSONObject().apply {
-            put("type", "interactive_tool")
-            put("toolId", toolId)
-            put("title", toolTitle)
-            put("author", author)
-            put("language", language)
-            put("code", code)
-            put("timestamp", System.currentTimeMillis())
-        }.toString()
-        sendMessage(toolJson)
-    }
-
-    fun startPoll(question: String, options: List<String>, attachmentUri: android.net.Uri? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
-            var url = ""
-            if (attachmentUri != null) {
-                url = uploadFile(attachmentUri)
-            }
-            val poll = PollState(
-                id = java.util.UUID.randomUUID().toString(),
-                question = question,
-                options = options,
-                hostId = MeshNetworkManager.localNodeId,
-                attachmentUrl = url
-            )
-            val pollPacket = com.aetherweb.app.protocol.MeshPacket.PollStart(id = poll.id, question = question, options = options, attachmentUrl = url)
-            MeshNetworkManager.meshRouter.routePacket(pollPacket)
-            MeshNetworkManager.webServerManager?.broadcastMessage(pollPacket.toJsonString(), "Poll")
-            withContext(Dispatchers.Main) {
-                MeshNetworkManager._uiState.update { it.copy(activePoll = poll) }
-            }
-        }
-    }
-    
-    fun votePoll(pollId: String, optionIndex: Int) {
-        val votePacket = com.aetherweb.app.protocol.MeshPacket.PollVote(id = pollId, optionIndex = optionIndex)
-        MeshNetworkManager.meshRouter.routePacket(votePacket)
-        MeshNetworkManager.webServerManager?.broadcastMessage(votePacket.toJsonString(), "Poll")
-        
-        MeshNetworkManager._uiState.update { state ->
-            state.activePoll?.let { poll ->
-                if (poll.id == pollId) {
-                    val newVotes = poll.votes.toMutableMap()
-                    newVotes[MeshNetworkManager.localNodeId] = optionIndex
-                    state.copy(activePoll = poll.copy(votes = newVotes))
-                } else state
-            } ?: state
-        }
-    }
-    
-    fun closePoll() {
-        val closePacket = com.aetherweb.app.protocol.MeshPacket.PollClose()
-        MeshNetworkManager.meshRouter.routePacket(closePacket)
-        MeshNetworkManager.webServerManager?.broadcastMessage(closePacket.toJsonString(), "Poll")
-        MeshNetworkManager._uiState.update { it.copy(activePoll = null) }
-    }
 
     fun sendMessage(text: String, recipientId: String? = null, isEmergency: Boolean = false) {
         if (text.isBlank()) return
@@ -2096,7 +1745,7 @@ class MeshViewModel(application: Application) : AndroidViewModel(application) {
     fun runStorageSweep(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             val result = MeshStorageManager.pruneCacheSweep(context)
-            val summary = "Pruned ${result.filesDeleted} files, freed ${MeshStorageManager.formatFileSize(result.totalFreedBytes)}. Cache: ${MeshStorageManager.formatFileSize(result.currentCacheSizeBytes)} / 100 MB"
+            val summary = "Pruned ${result.filesDeleted} files, freed ${MeshStorageManager.formatFileSize(result.totalFreedBytes)}. Cache: ${MeshStorageManager.formatFileSize(result.currentCacheSizeBytes)} / 1 GB"
             MeshNetworkManager._uiState.update { 
                 it.copy(
                     cacheSizeBytes = result.currentCacheSizeBytes,

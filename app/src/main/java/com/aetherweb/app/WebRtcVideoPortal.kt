@@ -4,8 +4,7 @@ package com.aetherweb.app
  * Browser-First Offline & Long-Distance WebRTC HD Video + Walkie-Talkie Suite (`/video`).
  *
  * Runs cleanly in Chrome, Safari (iPhone/iPad), Edge, Firefox, and Android WebView with ZERO install:
- * - **Local Wi-Fi / Hotspot P2P (`mode=local`)**: `iceServers: []` + `/ws-rtc` -> <300ms HD video & audio with 0 MB internet.
- * - **Long-Distance Serverless (`mode=remote`)**: 6-digit Room PIN over `ntfy.sh` + STUN -> direct P2P video with zero server.
+ * - **Local Wi-Fi / Hotspot P2P**: `iceServers: []` + `/ws-rtc` -> <300ms HD video & audio with 0 MB internet.
  * - **Smart HTTP->HTTPS Upgrade Banner**: One tap switches insecure `http://:8080/video` to `https://:8443/video` so camera/mic always unlock.
  * - **Bandwidth & Audio-Only Switcher**: HD 720p / 480p / Low 240p / Audio-Only (`?audioOnly=1`).
  * - **P2P WebRTC DataChannel Chat**: Instant live in-call text chat with zero server relay.
@@ -13,13 +12,12 @@ package com.aetherweb.app
  */
 object WebRtcVideoPortal {
 
-    fun buildVideoRoomHtml(defaultHostName: String, standaloneRemoteOnly: Boolean = false): String {
+    fun buildVideoRoomHtml(defaultHostName: String, @Suppress("UNUSED_PARAMETER") standaloneRemoteOnly: Boolean = false): String {
         val safeHost = defaultHostName
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
             .replace("\"", "&quot;")
-        val defaultMode = if (standaloneRemoteOnly) "remote" else "local"
 
         return """
 <!DOCTYPE html>
@@ -114,10 +112,8 @@ object WebRtcVideoPortal {
 <script>
 (() => {
   const qs = new URLSearchParams(location.search);
-  const mode = qs.get('mode') || '$defaultMode';
-  const room = (qs.get('room') || 'home').replace(/[^a-zA-Z0-9_-]/g, '') || 'home';
+  const room = (qs.get('room') || 'airchat').replace(/[^a-zA-Z0-9_-]/g, '') || 'airchat';
   const myName = qs.get('name') || '$safeHost';
-  const relayBase = (qs.get('relay') || 'https://ntfy.sh').replace(/\/+$/, '');
   const startAudioOnly = qs.get('audioOnly') === '1';
   const myId = 'p_' + Math.random().toString(36).slice(2, 9);
 
@@ -147,11 +143,7 @@ object WebRtcVideoPortal {
   localLabel.textContent = myName + ' (You)';
   localInitial.textContent = (myName || 'Y').slice(0, 1).toUpperCase();
   if (startAudioOnly) qualSel.value = 'audio';
-  modeBadge.textContent = mode === 'remote' ? ('Remote P2P #' + room) : ('Wi-Fi • ' + room);
-  if (mode === 'remote') {
-    waitHint.textContent = 'Enter Room #' + room + ' on any phone or browser — direct P2P WebRTC.';
-    pttBtn.style.display = 'none';
-  }
+  modeBadge.textContent = 'Wi-Fi • ' + room;
 
   // Detect insecure HTTP browser context (Chrome/Safari require HTTPS on non-localhost IPs for camera/mic)
   const isLocalhost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
@@ -169,13 +161,11 @@ object WebRtcVideoPortal {
   const pcs = new Map();
   const dataChannels = new Map();
   let ws = null;
-  let remoteEs = null;
   let intercomWs = null;
   let audioCtx = null;
 
-  const rtcConfig = mode === 'remote'
-    ? { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] }
-    : { iceServers: [] };
+  // 100% pure local Wi-Fi P2P — zero STUN/cloud servers
+  const rtcConfig = { iceServers: [] };
 
   function videoConstraintsForQuality(q) {
     if (q === 'audio') return false;
@@ -194,7 +184,7 @@ object WebRtcVideoPortal {
   async function initMedia() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       statusText.textContent = 'Tap Enable Camera & Mic above';
-      if (mode === 'remote') connectRemoteSignaling(); else connectLocalSignaling();
+      connectLocalSignaling();
       return;
     }
     try {
@@ -217,30 +207,22 @@ object WebRtcVideoPortal {
         statusText.textContent = 'Allow Mic/Camera in browser';
       }
     }
-    if (mode === 'remote') connectRemoteSignaling();
-    else {
-      connectLocalSignaling();
-      connectIntercomBridge();
-    }
+    connectLocalSignaling();
+    connectIntercomBridge();
   }
 
   function sendSignal(msg) {
     msg.from = myId;
     msg.name = myName;
     msg.room = room;
-    if (mode === 'remote') {
-      fetch(relayBase + '/airchat_rtc_' + room, {
-        method: 'POST',
-        body: JSON.stringify(msg)
-      }).catch(() => {});
-    } else if (ws && ws.readyState === 1) {
+    if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify(msg));
     }
   }
 
   function connectLocalSignaling() {
     if (location.protocol === 'file:') {
-      statusText.textContent = 'Switch to Remote PIN mode';
+      statusText.textContent = 'Open via AirChat Wi-Fi URL';
       return;
     }
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
@@ -258,26 +240,6 @@ object WebRtcVideoPortal {
     ws.onmessage = (ev) => {
       try { handleSignal(JSON.parse(ev.data)); } catch (_) {}
     };
-  }
-
-  function connectRemoteSignaling() {
-    dot.classList.add('ok');
-    statusText.textContent = 'Remote Room #' + room + ' Ready';
-    try {
-      remoteEs = new EventSource(relayBase + '/airchat_rtc_' + room + '/sse');
-      remoteEs.onmessage = (ev) => {
-        try {
-          const outer = JSON.parse(ev.data);
-          if (!outer.message) return;
-          const msg = JSON.parse(outer.message);
-          if (msg.from === myId) return;
-          handleSignal(msg);
-        } catch (_) {}
-      };
-      setTimeout(() => sendSignal({ type: 'join' }), 500);
-    } catch (e) {
-      statusText.textContent = 'Remote bridge unavailable';
-    }
   }
 
   function wireDataChannel(peerId, peerName, dc) {
@@ -325,7 +287,7 @@ object WebRtcVideoPortal {
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
-        statusText.textContent = mode === 'remote' ? 'Connected Direct P2P' : 'Connected Offline (0 MB Data)';
+        statusText.textContent = 'Connected Offline (0 MB Data)';
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected' || pc.connectionState === 'closed') {
         removePeer(peerId);
       }
@@ -537,7 +499,6 @@ object WebRtcVideoPortal {
 
   window.addEventListener('beforeunload', () => {
     sendSignal({ type: 'leave' });
-    if (remoteEs) remoteEs.close();
     if (intercomWs) intercomWs.close();
   });
 

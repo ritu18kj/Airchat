@@ -63,11 +63,11 @@ fun NetworkTabScreen(
         NetworkUtils.getHotspotIp()?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
             ?: NetworkUtils.getWifiIp()?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
             ?: uiState.hotspotIp.takeIf { it.isNotBlank() && it != "127.0.0.1" }
-            ?: "192.168.1.10"
+            ?: ""
     }
-    val hasValidLan = lanIp != "127.0.0.1" && lanIp.isNotBlank()
-    val portalUrl = "http://$lanIp:8080"
-    val apkSeedUrl = "http://$lanIp:8080/download-apk"
+    val hasValidLan = lanIp.isNotBlank() && lanIp != "127.0.0.1"
+    val portalUrl = if (hasValidLan) "http://$lanIp:8080" else ""
+    val apkSeedUrl = if (hasValidLan) "http://$lanIp:8080/download-apk" else ""
 
     var qrModeApk by remember { mutableStateOf(false) }
     var passcodeDraft by remember(intercomState.roomPasscode) { mutableStateOf(intercomState.roomPasscode) }
@@ -222,14 +222,34 @@ fun NetworkTabScreen(
                             modifier = Modifier
                                 .size(116.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
+                                .background(if (hasValidLan) Color.White else Color(0xFF0B141A))
                                 .padding(6.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            QRCodeImage(
-                                content = activeQrUrl,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            if (hasValidLan) {
+                                QRCodeImage(
+                                    content = activeQrUrl,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.WifiOff,
+                                        contentDescription = "No Wi-Fi or Hotspot",
+                                        tint = Color(0xFFF59E0B),
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Text(
+                                        text = "No LAN IP",
+                                        color = Color(0xFFF59E0B),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
 
                         Column(
@@ -243,7 +263,9 @@ fun NetworkTabScreen(
                                 fontSize = 14.5.sp
                             )
                             Text(
-                                text = if (qrModeApk) {
+                                text = if (!hasValidLan) {
+                                    "Connect to Wi-Fi or tap No-Router Hotspot below to generate a live browser portal QR."
+                                } else if (qrModeApk) {
                                     "Scan on any nearby Android to install AirChat straight from this phone — zero Play Store, zero internet."
                                 } else {
                                     "Open on Mac, Windows, Linux, or iPhone. Snap to the left side of your screen for live chat & drag-drop files."
@@ -253,7 +275,13 @@ fun NetworkTabScreen(
                                 lineHeight = 15.sp
                             )
                             Surface(
-                                onClick = { copyUrl(if (qrModeApk) "APK Link" else "Portal Link", activeQrUrl) },
+                                onClick = {
+                                    if (hasValidLan) {
+                                        copyUrl(if (qrModeApk) "APK Link" else "Portal Link", activeQrUrl)
+                                    } else {
+                                        Toast.makeText(context, "Connect to Wi-Fi or start Hotspot first", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 color = Color(0xFF0B141A),
                                 border = BorderStroke(1.dp, Color(0xFF26353E)),
@@ -265,16 +293,18 @@ fun NetworkTabScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = activeQrUrl,
-                                        color = Color(0xFF7DD3FC),
+                                        text = if (hasValidLan) activeQrUrl else "Connect to Wi-Fi or start Hotspot",
+                                        color = if (hasValidLan) Color(0xFF7DD3FC) else WhatsAppSubtleText,
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy URL", tint = WhatsAppGreen, modifier = Modifier.size(15.dp))
+                                    if (hasValidLan) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy URL", tint = WhatsAppGreen, modifier = Modifier.size(15.dp))
+                                    }
                                 }
                             }
                         }
@@ -503,7 +533,7 @@ fun NetworkTabScreen(
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, tint = WhatsAppSubtleText, modifier = Modifier.size(22.dp))
                         Text(
-                            text = "Tap Beam File or drag files into the Browser Side-Rail — streams uncompressed over LAN with no 10 MB/100 MB cap.",
+                            text = "Tap Beam File or drag files into the Browser Side-Rail — streams uncompressed over LAN (1 GB auto-managed cache).",
                             color = WhatsAppSubtleText,
                             fontSize = 12.sp
                         )

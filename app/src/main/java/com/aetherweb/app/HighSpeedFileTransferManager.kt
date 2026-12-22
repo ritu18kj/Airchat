@@ -288,7 +288,7 @@ class HighSpeedFileTransferManager(private val context: Context) {
                 // Atomically move completed verified file to destination
                 if (destFile.exists()) destFile.delete()
                 tempFile.renameTo(destFile)
-                // Storage Footprint: Automatically enforce 100MB threshold on incoming media
+                // Storage Footprint: Automatically enforce 1 GB threshold on incoming media
                 MeshStorageManager.autoPurgeCache(context)
             } else {
                 tempFile.delete() // Clean up truncated or corrupt download

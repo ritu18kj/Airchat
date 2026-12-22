@@ -257,11 +257,6 @@ fun MainChatScreen(
         }
     }
 
-    // Check if a game is active in fullscreen
-    // Minimized flag lives in shared UI state so re-tapping a media card always re-opens it
-    // (a local remember would stay true and swallow the second tap).
-    val isGameMinimized = uiState.isSharedMediaMinimized
-    val isGameActive = uiState.sharedMediaType != "none" && uiState.sharedMediaType.isNotEmpty()
 
     var showTopMenu by remember { mutableStateOf(false) }
     var showUnifiedConnectSheet by remember { mutableStateOf(false) }
@@ -287,7 +282,7 @@ fun MainChatScreen(
 
     Scaffold(
         topBar = {
-            if (!isGameActive || isGameMinimized) {
+            run {
                 val isDmActive = uiState.activeDmPeerId != null
                 val dmPeerId = uiState.activeDmPeerId
                 val dmPeerName = if (dmPeerId != null) (uiState.knownUsers[dmPeerId] ?: "Peer_${dmPeerId.take(5)}") else ""
@@ -507,7 +502,7 @@ fun MainChatScreen(
             }
         },
         bottomBar = {
-            if (!isGameActive || isGameMinimized) {
+            run {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.background,
                     tonalElevation = 8.dp
@@ -574,7 +569,7 @@ fun MainChatScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
-            } else if (uiState.isHotspotActive && uiState.hotspotSsid.isNotBlank() && (!isGameActive || isGameMinimized)) {
+            } else if (uiState.isHotspotActive && uiState.hotspotSsid.isNotBlank()) {
                 var revealBannerPwd by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
@@ -650,58 +645,8 @@ fun MainChatScreen(
                 }
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (isGameActive && !isGameMinimized) {
-                BackHandler {
-                    viewModel.setSharedMediaMinimized(true)
-                }
-                // Game Fullscreen View
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Action Buttons for Game (Top Bar)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(8.dp),
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        androidx.compose.material3.TextButton(
-                            onClick = { 
-                                viewModel.setSharedMediaMinimized(true)
-                                currentTab = "Chat" 
-                            }
-                        ) {
-                            Icon(Icons.Default.ArrowBack, contentDescription = "Back to Chat", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Minimize", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        
-                        Text(
-                            text = uiState.sharedMediaType.uppercase(),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        
-                        androidx.compose.material3.TextButton(
-                            onClick = { 
-                                // End the media session
-                                viewModel.setSharedMedia("none", "", "collaborative", 0)
-                                currentTab = "Chat" 
-                            }
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "End Session", tint = androidx.compose.ui.graphics.Color(0xFFEF5350))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("End", color = androidx.compose.ui.graphics.Color(0xFFEF5350))
-                        }
-                    }
-                    SharedMediaScreen(
-                        uiState = uiState,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    )
-                }
-            } else {
-                // Clean 3-Tab Pure Local-First Identity: Nearby · Voice & Video · Network
+            // Clean 3-Tab Pure Local-First Identity: Nearby · Voice & Video · Network
+            run {
                 when (currentTab) {
                     "Chat" -> {
                         ChatTab(
@@ -1419,7 +1364,7 @@ fun MainChatScreen(
                                 )
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            val quickStatuses = listOf("🎧 DJing Beats", "♟️ Want Chess", "⚡ High Battery", "🚨 Off-Grid SOS", "🟢 Online Mesh")
+                            val quickStatuses = listOf("🎧 DJing Beats", "💬 Free to Chat", "⚡ High Battery", "🚨 Off-Grid SOS", "🟢 Online Mesh")
                             androidx.compose.foundation.lazy.LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -3674,10 +3619,6 @@ fun ChatTab(
                 text = ""
             },
             onFilePick = { fileLauncher.launch("*/*") },
-            onPollClick = {},
-            onIdeClick = null,
-            onWhiteboardClick = null,
-            onGatewayClick = null,
             onClipboardPushClick = {
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                 val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()

@@ -1,14 +1,17 @@
 package com.aetherweb.app
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.GlobalScope
 import java.util.concurrent.ConcurrentHashMap
 
 class MeshRouter(private var localNodeId: String, private val cryptoManager: CryptoManager = CryptoManager()) {
+    private val routerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     var localNodeName: String = ""
     var onPacketRouted: (() -> Unit)? = null
 
@@ -218,7 +221,7 @@ class MeshRouter(private var localNodeId: String, private val cryptoManager: Cry
             val rebroadcastMessage = message.copy(ttl = newTtl)
             Log.d("MeshRouter", "Rebroadcasting message ${message.messageId} with TTL $newTtl")
             // bitchat parity: 8–26 ms relay jitter prevents synchronized rebroadcast collisions
-            GlobalScope.launch {
+            routerScope.launch {
                 delay(java.util.concurrent.ThreadLocalRandom.current().nextLong(8, 27))
                 _outboundBroadcasts.tryEmit(rebroadcastMessage)
                 onPacketRouted?.invoke()
@@ -263,7 +266,7 @@ class MeshRouter(private var localNodeId: String, private val cryptoManager: Cry
             if (payload.length > maxChunkSize) {
                 val groupId = java.util.UUID.randomUUID().toString()
                 val chunks = payload.chunked(maxChunkSize)
-                kotlinx.coroutines.GlobalScope.launch {
+                routerScope.launch {
                     chunks.forEachIndexed { index, chunkData ->
                         val chunkPayload = "CHUNK:$groupId:$index:${chunks.size}:$chunkData"
                         sendNetworkMessage(chunkPayload, ttl)

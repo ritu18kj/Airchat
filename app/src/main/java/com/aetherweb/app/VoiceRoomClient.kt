@@ -33,7 +33,7 @@ import kotlin.math.sqrt
  *
  * Used by BOTH the host phone (connects to its own server at 127.0.0.1, so the
  * SFU treats everyone uniformly) and app peers (connect to the host's WiFi IP).
- * Web guests use the browser equivalent in WebPortalTemplate.kt.
+ * Web guests connect via the local HTTP/WS portal served by SideRailWebPortal.kt.
  *
  * Audio: 16kHz mono PCM16, 20ms frames (640 bytes), same constants as
  * LiveVoiceManager. Capture is VAD-gated (silence is never transmitted) and

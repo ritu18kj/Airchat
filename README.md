@@ -52,13 +52,13 @@ Every offline messenger (like **BitChat** or **Bridgefy**) hits the same wall in
 ## ✨ Core Capabilities (Zero Bloat, 3 Focused Tabs)
 
 ### 1. 💬 `Nearby` — Fast Local Chat & Uncompressed File Drop
-- **Encrypted Local Messaging:** Instant messages across Wi-Fi LAN, BLE Mesh, and connected browser clients with Room SQLite Delay-Tolerant Networking (DTN store-and-forward).
-- **Zero-Compression File Sharing:** Drop RAW photos, PDFs, APKs, or gigabyte videos at full Wi-Fi LAN speed without WhatsApp compression or cloud upload limits.
+- **Reliability-First Local Messaging:** Open LAN discovery and plain HTTP `:8080` for zero dropped handshakes and zero SSL warnings, with optional **Passcode-Locked Rooms** enforced across the browser portal and intercom channels. Messages carry Room SQLite Delay-Tolerant Networking (DTN store-and-forward).
+- **Zero-Compression File Sharing:** Drop RAW photos, PDFs, APKs, or large videos uncompressed at full Wi-Fi LAN speed (Data Saver compression stays strictly opt-in; 1 GB auto-managed local cache with 24 h cleanup).
 
 ### 2. 🎙️ `Voice & Video` — Walkie-Talkie, Group Audio & Local HD Video
 - **Push-to-Talk Walkie-Talkie:** 16 kHz IMA-ADPCM voice with hardware `AcousticEchoCanceler`, automatic headset/Bluetooth routing, and locked-screen background readiness via `MeshForegroundService`.
-- **Private Room Passcode Isolation:** Set an optional room passcode on shared hostel/office Wi-Fi — enforced via SHA-256 channel tags on beacons, rings, and audio packets so neighbors cannot see, ring, or hear your channel.
-- **Local HD WebRTC Video (`:8443/video`):** Full-duplex 720p/480p/240p local video calls between Android apps and any desktop/iOS browser, upgraded cleanly to on-device TLS only when you launch video.
+- **Private Room Passcode Isolation:** Set an optional room passcode on shared hostel/office Wi-Fi — enforced via SHA-256 channel tags on intercom beacons, rings, and audio packets plus a passcode gate on the browser portal (`:8080`).
+- **Local HD WebRTC Video (`:8443/video`):** Full-duplex 720p/480p/240p local video calls (`iceServers: []`, zero cloud STUN/relay) between Android apps and any desktop/iOS browser, upgraded cleanly to on-device TLS only when you launch video.
 - **1-Tap Direct Room Ringing:** Ring discovered devices directly over local Wi-Fi with zero SIM or cloud signaling.
 
 ### 3. 📡 `Network` — Zero-Disruption Radio, Side-Rail Portal & APK Seeder
@@ -104,8 +104,8 @@ Every offline messenger (like **BitChat** or **Bridgefy**) hits the same wall in
 ```
 
 - **100% Native Kotlin & Jetpack Compose** — MVVM + `StateFlow` architecture with zero external telemetry or cloud SDKs.
-- **Embedded Ktor CIO Server (`SideRailWebPortal`)** — zero-CDN, zero-SSL-warning HTTP `:8080` portal for chat, streaming multipart file transfers, clipboard sync, and live APK seeding directly from `applicationInfo.sourceDir`.
-- **On-Demand Local TLS (`PortalCertManager`)** — self-signed LAN IP SAN certificate used exclusively on `:8443/video` when launching browser WebRTC camera/microphone sessions.
+- **Embedded Ktor Netty Server (`SideRailWebPortal`)** — zero-CDN, zero-SSL-warning HTTP `:8080` portal for chat, streaming multipart file transfers, clipboard sync, optional room passcode gating, and live APK seeding directly from `applicationInfo.sourceDir`.
+- **On-Demand Local TLS (`PortalCertManager`)** — self-signed LAN IP SAN certificate (auto-refreshed when your Wi-Fi IP changes) used exclusively on `:8443/video` when launching browser WebRTC camera/microphone sessions.
 - **Room SQLite + KSP** — offline-first persistence for local conversations, DTN store-and-forward queues, and call history.
 
 ---

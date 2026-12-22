@@ -159,7 +159,7 @@ class MainActivity : ComponentActivity() {
                         Text(
                             "AirChat talks phone-to-phone with no internet, so it needs its radios:\n\n" +
                             "• Bluetooth — finds nearby phones and relays chat through the mesh\n" +
-                            "• Wi-Fi — carries voice/video calls, music sync and file beams\n" +
+                            "• Wi-Fi — carries local chat, voice/video calls and file beams\n" +
                             "• Notifications — lets you know when messages arrive\n\n" +
                             "No accounts, no servers, no tracking — the radios never leave your control."
                         )

@@ -3,8 +3,6 @@ package com.aetherweb.app.protocol
 import android.content.Context
 import android.os.PowerManager
 import android.util.Log
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import com.aetherweb.app.*
 import com.aetherweb.app.data.ChatMessageEntity
 import com.aetherweb.app.data.MeshChatDatabase
@@ -159,102 +157,8 @@ object MeshPacketDispatcher {
                 return true
             }
 
-            is MeshPacket.CanvasAction -> {
-                val state = manager._uiState.value
-                if (state.sharedMediaType == "canvas" && state.mediaMode == "broadcast") {
-                    if (senderId != state.mediaHostId) {
-                        return true
-                    }
-                }
-
-                val vm = manager._uiState
-                val paths = vm.value.canvasPaths.toMutableList()
-                val newLasers = vm.value.lasers.toMutableMap()
-                var newBg = vm.value.canvasBackground
-
-                when (packet.action) {
-                    "laser" -> {
-                        newLasers[senderId] = Offset(packet.x, packet.y)
-                    }
-                    "bg" -> {
-                        newBg = packet.data
-                    }
-                    "clear" -> {
-                        paths.clear()
-                        newLasers.clear()
-                        newBg = ""
-                    }
-                    "undo" -> {
-                        if (paths.isNotEmpty()) paths.removeLast()
-                    }
-                    "start" -> {
-                        val parsedColor = try {
-                            Color(android.graphics.Color.parseColor(packet.color))
-                        } catch (e: Exception) {
-                            Color.Black
-                        }
-                        paths.add(DrawPath(packet.id, parsedColor, listOf(Offset(packet.x, packet.y)), packet.strokeWidth))
-                    }
-                    "move", "end" -> {
-                        val index = paths.indexOfLast { it.id == packet.id }
-                        if (index != -1) {
-                            val oldPath = paths[index]
-                            val newPoints = if (packet.action == "end") oldPath.points else oldPath.points + Offset(packet.x, packet.y)
-
-                            // Auto snap circle on end
-                            if (packet.action == "end" && newPoints.size > 10) {
-                                val start = newPoints.first()
-                                val end = newPoints.last()
-                                val dist = Math.hypot((start.x - end.x).toDouble(), (start.y - end.y).toDouble())
-                                if (dist < 0.05) {
-                                    var minX = 1f; var maxX = 0f; var minY = 1f; var maxY = 0f
-                                    newPoints.forEach { p ->
-                                        if (p.x < minX) minX = p.x
-                                        if (p.x > maxX) maxX = p.x
-                                        if (p.y < minY) minY = p.y
-                                        if (p.y > maxY) maxY = p.y
-                                    }
-                                    val cx = (minX + maxX) / 2f
-                                    val cy = (minY + maxY) / 2f
-                                    val radius = maxOf(maxX - minX, maxY - minY) / 2f
-
-                                    val circlePoints = mutableListOf<Offset>()
-                                    for (i in 0..36) {
-                                        val angle = i * 10 * Math.PI / 180.0
-                                        circlePoints.add(Offset((cx + radius * Math.cos(angle)).toFloat(), (cy + radius * Math.sin(angle)).toFloat()))
-                                    }
-                                    paths[index] = oldPath.copy(points = circlePoints)
-                                } else {
-                                    paths[index] = oldPath.copy(points = newPoints)
-                                }
-                            } else {
-                                paths[index] = oldPath.copy(points = newPoints)
-                            }
-                        } else {
-                            val parsedColor = try {
-                                Color(android.graphics.Color.parseColor(packet.color))
-                            } catch (e: Exception) {
-                                Color.Black
-                            }
-                            paths.add(DrawPath(packet.id, parsedColor, listOf(Offset(packet.x, packet.y)), packet.strokeWidth))
-                        }
-                    }
-                }
-                vm.update { it.copy(canvasPaths = paths, lasers = newLasers, canvasBackground = newBg) }
-                return true
-            }
-
+            is MeshPacket.CanvasAction,
             is MeshPacket.CanvasSync -> {
-                val newPaths = packet.paths.map { p ->
-                    val color = try {
-                        Color(android.graphics.Color.parseColor(p.colorHex))
-                    } catch (e: Exception) {
-                        Color.Black
-                    }
-                    val points = p.points.map { Offset(it.first, it.second) }
-                    DrawPath(p.id, color, points, p.strokeWidth)
-                }
-                manager._uiState.update { it.copy(canvasPaths = newPaths, canvasBackground = packet.background) }
                 return true
             }
 
@@ -355,27 +259,9 @@ object MeshPacketDispatcher {
                 return true
             }
 
-            is MeshPacket.PollStart -> {
-                val poll = PollState(packet.id, packet.question, packet.options, emptyMap(), senderId, packet.attachmentUrl)
-                manager._uiState.update { it.copy(activePoll = poll) }
-                return true
-            }
-
-            is MeshPacket.PollVote -> {
-                manager._uiState.update { state ->
-                    state.activePoll?.let { poll ->
-                        if (poll.id == packet.id) {
-                            val newVotes = poll.votes.toMutableMap()
-                            newVotes[senderId] = packet.optionIndex
-                            state.copy(activePoll = poll.copy(votes = newVotes))
-                        } else state
-                    } ?: state
-                }
-                return true
-            }
-
+            is MeshPacket.PollStart,
+            is MeshPacket.PollVote,
             is MeshPacket.PollClose -> {
-                manager._uiState.update { it.copy(activePoll = null) }
                 return true
             }
 
@@ -506,20 +392,6 @@ object MeshPacketDispatcher {
                 val state = manager._uiState.value
                 if (state.sharedMediaType != "none" && state.mediaHostId == manager.localNodeId) {
                     manager.meshRouter.routePacket(MeshPacket.MediaInvite(state.sharedMediaType, state.sharedMediaUrl))
-                    when (state.sharedMediaType) {
-                        "canvas" -> {
-                            val dtos = state.canvasPaths.map { p ->
-                                val hex = String.format("#%02X%02X%02X", (p.color.red * 255).toInt(), (p.color.green * 255).toInt(), (p.color.blue * 255).toInt())
-                                val pts = p.points.map { Pair(it.x, it.y) }
-                                CanvasPathDto(p.id, hex, pts, p.strokeWidth)
-                            }
-                            manager.meshRouter.routePacket(MeshPacket.CanvasSync(dtos, state.canvasBackground))
-                        }
-                    }
-                }
-                if (state.activePoll != null && state.activePoll!!.hostId == manager.localNodeId) {
-                    val p = state.activePoll!!
-                    manager.meshRouter.routePacket(MeshPacket.PollStart(p.id, p.question, p.options, p.attachmentUrl))
                 }
                 return true
             }
@@ -583,25 +455,10 @@ object MeshPacketDispatcher {
             }
 
             is MeshPacket.LifelineRequest -> {
-                LifelineManager.handleLifelineRequest(context.applicationContext, packet.toJson(), manager.meshRouter)
                 return true
             }
 
             is MeshPacket.LifelineResponse -> {
-                if (packet.recipientId == myNodeId) {
-                    val preview = if (packet.response.length > 200) packet.response.take(200) + "..." else packet.response
-                    val chatMsg = ChatMessage(
-                        id = UUID.randomUUID().toString(),
-                        senderId = "system",
-                        senderName = "Lifeline Bridge",
-                        message = "Lifeline Proxy Response (${packet.status}) [ID: ${packet.reqId}]:\n$preview",
-                        isFromMe = false
-                    )
-                    manager._uiState.update { it.copy(messages = it.messages + chatMsg) }
-                } else {
-                    manager.meshRouter.routePacket(packet)
-                    manager.webServerManager?.broadcastMessage(packet.toJsonString(), manager.localNodeId)
-                }
                 return true
             }
 

@@ -33,8 +33,8 @@ data class CacheSweepResult(
 object MeshStorageManager {
     private const val TAG = "MeshStorageManager"
     private const val CACHE_DIR_NAME = "mesh_cache"
-    const val MAX_CACHE_SIZE_BYTES = 100 * 1024 * 1024L // 100 MB max cache cap
-    const val PURGE_TARGET_BYTES = 60 * 1024 * 1024L   // Purge down to 60 MB
+    const val MAX_CACHE_SIZE_BYTES = 1024 * 1024 * 1024L // 1 GB auto-managed cache cap
+    const val PURGE_TARGET_BYTES = 768 * 1024 * 1024L    // Purge down to 768 MB
     private const val MAX_FILE_AGE_MS = 24 * 60 * 60 * 1000L   // 24 hours age limit
     private const val TEMP_AUDIO_AGE_MS = 6 * 60 * 60 * 1000L  // 6 hours limit for temp audio
 
@@ -237,16 +237,16 @@ object MeshStorageManager {
     }
 
     /**
-     * Auto-purges temporary cached transfer files and enforces the 100MB media cache threshold.
+     * Auto-purges temporary cached transfer files and enforces the 1 GB media cache threshold.
      */
     fun autoPurgeCache(context: Context) {
         pruneCacheSweep(context)
     }
 
     /**
-     * Enforces the 100MB media cache threshold with an automatic background pruner sweep:
+     * Enforces the 1 GB media cache threshold with an automatic background pruner sweep:
      * 1. Evicts files older than 24 hours (and temp audio files older than 6 hours).
-     * 2. If remaining cache exceeds 100MB (MAX_CACHE_SIZE_BYTES), evicts oldest files (LRU) until below 60MB.
+     * 2. If remaining cache exceeds 1 GB (MAX_CACHE_SIZE_BYTES), evicts oldest files (LRU) until below 768 MB.
      * 3. Logs sweep diagnostics and returns detailed result statistics.
      */
     fun pruneCacheSweep(context: Context): CacheSweepResult {
@@ -306,7 +306,7 @@ object MeshStorageManager {
                 }
             }
 
-            // Enforce the 100MB media cache threshold
+            // Enforce the 1 GB media cache threshold
             if (currentSize > MAX_CACHE_SIZE_BYTES) {
                 thresholdEnforced = true
                 survivingFiles.sortBy { it.lastModified() } // LRU (oldest first)
@@ -319,7 +319,7 @@ object MeshStorageManager {
                         totalFreed += size
                         filesDeleted++
                         iterator.remove()
-                        Log.d(TAG, "Evicted cache file due to 100MB threshold: ${file.name}")
+                        Log.d(TAG, "Evicted cache file due to 1 GB threshold: ${file.name}")
                     }
                     if (currentSize <= PURGE_TARGET_BYTES) break
                 }
@@ -330,7 +330,7 @@ object MeshStorageManager {
                 DiagnosticLogger.log(
                     "Storage Optimizer",
                     "Cache Sweep",
-                    "Pruned $filesDeleted files, freed ${formatFileSize(totalFreed)}. Cache: ${formatFileSize(currentSize)} / 100MB",
+                    "Pruned $filesDeleted files, freed ${formatFileSize(totalFreed)}. Cache: ${formatFileSize(currentSize)} / 1 GB",
                     EventStatus.SUCCESS
                 )
             }

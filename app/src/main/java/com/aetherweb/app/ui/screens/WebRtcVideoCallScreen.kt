@@ -56,7 +56,7 @@ import java.net.URLEncoder
 @Composable
 fun WebRtcVideoCallScreen(
     uiState: MeshState,
-    initialRoomName: String = "home",
+    initialRoomName: String = "airchat",
     initialRemoteMode: Boolean = false,
     explicitHostIp: String? = null,
     audioOnly: Boolean = false,
@@ -65,7 +65,7 @@ fun WebRtcVideoCallScreen(
     val context = LocalContext.current
     val intercomState by IntercomEngine.state.collectAsStateWithLifecycle()
     var roomSlug by remember {
-        mutableStateOf(initialRoomName.ifBlank { "home" })
+        mutableStateOf(initialRoomName.ifBlank { "airchat" })
     }
     var showQrDialog by remember { mutableStateOf(false) }
 
@@ -128,10 +128,6 @@ fun WebRtcVideoCallScreen(
     val guestShareUrl = remember(roomSlug, hostIp, audioOnly) {
         val audioFlag = if (audioOnly) "&audioOnly=1" else ""
         "https://$hostIp:${PortalCertManager.HTTPS_PORT}/video?mode=local&room=$roomSlug$audioFlag"
-    }
-
-    val downloadBrowserFileUrl = remember(hostIp) {
-        "http://$hostIp:8080/download-video-call"
     }
 
     Surface(
@@ -307,7 +303,7 @@ fun WebRtcVideoCallScreen(
                         Text("Copy Browser Video Link", fontSize = 12.sp)
                     }
                     Text(
-                        "Save standalone HTML for laptops: $downloadBrowserFileUrl",
+                        "Works in Chrome, Safari & Edge over local Wi-Fi — 0 MB internet used.",
                         color = WhatsAppSubtleText,
                         fontSize = 10.5.sp,
                         textAlign = TextAlign.Center

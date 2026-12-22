@@ -230,9 +230,8 @@ class HotspotManager(private val context: Context) {
             val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
                     super.onAvailable(network)
-                    LifelineManager.ensureCellularKeepAlive(context)
-                    Log.i("HotspotManager", "Connected to hotspot network $cleanSsid (per-socket bound, parallel 5G active).")
-                    DiagnosticLogger.log("Hotspot", "Connected", "Joined mesh Wi-Fi $cleanSsid (5G Parallel Active)", EventStatus.SUCCESS)
+                    Log.i("HotspotManager", "Connected to hotspot network $cleanSsid (per-socket bound).")
+                    DiagnosticLogger.log("Hotspot", "Connected", "Joined mesh Wi-Fi $cleanSsid", EventStatus.SUCCESS)
                     val lp = try { connectivityManager.getLinkProperties(network) } catch (_: Exception) { null }
                     connectSocketsAcrossAllCandidateGateways(network, lp, ip)
                     MeshNetworkManager.wifiSocketManager?.triggerImmediateDiscovery()

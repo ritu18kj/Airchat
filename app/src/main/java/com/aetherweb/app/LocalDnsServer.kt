@@ -1,8 +1,10 @@
 package com.aetherweb.app
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -11,11 +13,13 @@ import java.net.InetAddress
 object LocalDnsServer {
     private var socket: DatagramSocket? = null
     private var isRunning = false
+    private var dnsScope: CoroutineScope? = null
     
     fun start(hostIp: String) {
         if (isRunning) return
-        
-        GlobalScope.launch(Dispatchers.IO) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        dnsScope = scope
+        scope.launch {
             try {
                 // Attempt to bind to DNS port 53 (Note: typically requires root on Android, but some custom enterprise/educational OS builds allow it, or it will fail gracefully here)
                 socket = DatagramSocket(53)
@@ -44,6 +48,8 @@ object LocalDnsServer {
     
     fun stop() {
         isRunning = false
+        dnsScope?.cancel()
+        dnsScope = null
         socket?.close()
         socket = null
     }
