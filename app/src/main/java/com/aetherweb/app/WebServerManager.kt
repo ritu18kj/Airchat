@@ -19,6 +19,7 @@ import android.util.Log
 import io.ktor.http.*
 
 import io.ktor.server.application.*
+import io.ktor.server.plugins.origin
 
 import io.ktor.server.engine.*
 
@@ -70,6 +71,7 @@ class WebServerManager(
     private val isKicked: (String) -> Boolean = { false }
 ) {
     private var server: io.ktor.server.engine.EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
+    private val pinRateLimiter = com.aetherweb.app.hybrid.PinRateLimiter(maxAttempts = 6, windowMs = 60_000L)
 
     data class WebMessage(val id: Int, val sender: String, val message: String, val isHistory: Boolean)
     private var messageCounter = 0
@@ -380,12 +382,175 @@ document.getElementById('f').onsubmit = async (e) => {
                 }
                 
                 routing {
+                    // Self-hosted zero-CDN Offline PWA shell routes
+                    get("/manifest.webmanifest") {
+                        call.response.header("Access-Control-Allow-Origin", "*")
+                        call.response.header("Cache-Control", "public, max-age=86400")
+                        call.respondText(
+                            OfflinePwaAssets.buildManifestJson("AirChat"),
+                            io.ktor.http.ContentType.parse("application/manifest+json")
+                        )
+                    }
+                    get("/pwa-icon.svg") {
+                        call.response.header("Access-Control-Allow-Origin", "*")
+                        call.response.header("Cache-Control", "public, max-age=604800")
+                        call.respondText(
+                            OfflinePwaAssets.buildIconSvg(),
+                            io.ktor.http.ContentType.parse("image/svg+xml")
+                        )
+                    }
+                    get("/sw.js") {
+                        call.response.header("Cache-Control", "no-cache, no-store, must-revalidate")
+                        call.response.header("Service-Worker-Allowed", "/")
+                        call.respondText(
+                            OfflinePwaAssets.buildServiceWorkerJs(),
+                            io.ktor.http.ContentType.parse("application/javascript")
+                        )
+                    }
+                    get("/offline.html") {
+                        call.response.header("Cache-Control", "public, max-age=86400")
+                        call.respondText(
+                            OfflinePwaAssets.buildOfflineFallbackHtml(),
+                            io.ktor.http.ContentType.Text.Html
+                        )
+                    }
+                    // AirChat Swarm Engine endpoints (parallel multi-peer chunk fetching)
+                    get("/swarm/list") {
+                        call.response.header("Access-Control-Allow-Origin", "*")
+                        val arr = org.json.JSONArray()
+                        com.aetherweb.app.swarm.SwarmTransferEngine.listManifests().forEach { m ->
+                            arr.put(org.json.JSONObject().apply {
+                                put("dropId", m.dropId)
+                                put("fileName", m.fileName)
+                                put("totalSize", m.totalSize)
+                                put("rootHashHex", m.rootHashHex)
+                                put("chunkCount", m.chunks.size)
+                            })
+                        }
+                        call.respondText(arr.toString(), io.ktor.http.ContentType.Application.Json)
+                    }
+                    get("/swarm/manifest/{id}") {
+                        call.response.header("Access-Control-Allow-Origin", "*")
+                        val id = call.parameters["id"] ?: return@get call.respond(io.ktor.http.HttpStatusCode.BadRequest)
+                        val m = com.aetherweb.app.swarm.SwarmTransferEngine.getManifest(id)
+                            ?: return@get call.respond(io.ktor.http.HttpStatusCode.NotFound)
+                        val chunksArr = org.json.JSONArray()
+                        m.chunks.forEach { c ->
+                            chunksArr.put(org.json.JSONObject().apply {
+                                put("index", c.index)
+                                put("offset", c.offset)
+                                put("length", c.length)
+                                put("sha256Hex", c.sha256Hex)
+                            })
+                        }
+                        val body = org.json.JSONObject().apply {
+                            put("dropId", m.dropId)
+                            put("fileName", m.fileName)
+                            put("mimeType", m.mimeType)
+                            put("totalSize", m.totalSize)
+                            put("rootHashHex", m.rootHashHex)
+                            put("chunkingMode", m.chunkingMode)
+                            put("chunks", chunksArr)
+                        }.toString()
+                        call.respondText(body, io.ktor.http.ContentType.Application.Json)
+                    }
+                    get("/swarm/chunk/{id}/{index}") {
+                        call.response.header("Access-Control-Allow-Origin", "*")
+                        val id = call.parameters["id"] ?: return@get call.respond(io.ktor.http.HttpStatusCode.BadRequest)
+                        val idx = call.parameters["index"]?.toIntOrNull()
+                            ?: return@get call.respond(io.ktor.http.HttpStatusCode.BadRequest)
+                        val bytes = com.aetherweb.app.swarm.SwarmTransferEngine.readChunk(id, idx)
+                            ?: return@get call.respond(io.ktor.http.HttpStatusCode.NotFound)
+                        call.response.header("Cache-Control", "public, max-age=3600")
+                        call.respondBytes(bytes, io.ktor.http.ContentType.Application.OctetStream)
+                    }
+                    get("/swarm/bitfield/{id}") {
+                        call.response.header("Access-Control-Allow-Origin", "*")
+                        val id = call.parameters["id"] ?: return@get call.respond(io.ktor.http.HttpStatusCode.BadRequest)
+                        val body = com.aetherweb.app.swarm.SwarmTransferEngine.buildBitfieldJson(id)
+                            ?: return@get call.respond(io.ktor.http.HttpStatusCode.NotFound)
+                        call.respondText(body, io.ktor.http.ContentType.Application.Json)
+                    }
+                    get("/swarm/download/{id}") {
+                        call.response.header("Access-Control-Allow-Origin", "*")
+                        val id = call.parameters["id"] ?: return@get call.respond(io.ktor.http.HttpStatusCode.BadRequest)
+                        val m = com.aetherweb.app.swarm.SwarmTransferEngine.getManifest(id)
+                            ?: return@get call.respond(io.ktor.http.HttpStatusCode.NotFound)
+                        val safeName = m.fileName.replace("\"", "_")
+                        call.response.header("Content-Disposition", "attachment; filename=\"$safeName\"")
+                        call.response.header("Accept-Ranges", "bytes")
+                        val file = com.aetherweb.app.swarm.SwarmTransferEngine.getLocalFile(id)
+                        val memBytes = com.aetherweb.app.swarm.SwarmTransferEngine.getLocalBytes(id)
+                        val totalLen = file?.length() ?: memBytes?.size?.toLong() ?: m.totalSize
+                        val rangeHeader = call.request.headers["Range"]
+                        val range = com.aetherweb.app.ResumableTransferProtocol.parseHttpRange(rangeHeader, totalLen)
+                        if (range != null) {
+                            call.response.header("Content-Range", "bytes ${range.start}-${range.endInclusive}/$totalLen")
+                            val len = (range.endInclusive - range.start + 1).toInt()
+                            val slice = if (file != null) {
+                                java.io.RandomAccessFile(file, "r").use { raf ->
+                                    val buf = ByteArray(len); raf.seek(range.start); raf.readFully(buf); buf
+                                }
+                            } else {
+                                memBytes!!.copyOfRange(range.start.toInt(), range.endInclusive.toInt() + 1)
+                            }
+                            call.respondBytes(slice, io.ktor.http.ContentType.parse(m.mimeType), io.ktor.http.HttpStatusCode.PartialContent)
+                        } else if (file != null) {
+                            call.respondFile(file)
+                        } else if (memBytes != null) {
+                            call.respondBytes(memBytes, io.ktor.http.ContentType.parse(m.mimeType))
+                        } else {
+                            call.respond(io.ktor.http.HttpStatusCode.NotFound)
+                        }
+                    }
+                    get("/drop/{id}") {
+                        val id = call.parameters["id"] ?: return@get call.respond(io.ktor.http.HttpStatusCode.BadRequest)
+                        val m = com.aetherweb.app.swarm.SwarmTransferEngine.getManifest(id)
+                        if (m == null) {
+                            call.respondText(
+                                "<!doctype html><html><body style='background:#0f172a;color:#f8fafc;font-family:sans-serif;padding:32px;text-align:center'><h2>AirChat Drop not found</h2><p style='color:#94a3b8'>This drop may have expired or been cleared on the host device.</p><a href='/' style='color:#10b981'>Open AirChat Portal</a></body></html>",
+                                io.ktor.http.ContentType.Text.Html,
+                                io.ktor.http.HttpStatusCode.NotFound
+                            )
+                            return@get
+                        }
+                        val kb = (m.totalSize / 1024L).coerceAtLeast(1L)
+                        val escName = m.fileName
+                            .replace("&", "&amp;")
+                            .replace("<", "&lt;")
+                            .replace(">", "&gt;")
+                            .replace("\"", "&quot;")
+                            .replace("'", "&#39;")
+                        val html = """<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>AirChat Drop • $escName</title></head>
+<body style='margin:0;background:#0f172a;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px'>
+<div style='background:#1e293b;border:1px solid #334155;border-radius:18px;max-width:420px;width:100%;padding:24px;box-sizing:border-box'>
+  <div style='color:#10b981;font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase'>AirChat Direct Drop</div>
+  <h2 style='margin:8px 0 6px;font-size:20px;word-break:break-word'>$escName</h2>
+  <p style='margin:0 0 14px;color:#94a3b8;font-size:13px'>$kb KB • ${m.chunks.size} FastCDC chunks • SHA-256 ${m.rootHashHex.take(12)}…</p>
+  <a href='/swarm/download/${m.dropId}' style='display:block;text-align:center;background:#10b981;color:#fff;text-decoration:none;font-weight:700;padding:14px;border-radius:12px;margin-bottom:10px'>Download File (Resumable)</a>
+  <div style='display:flex;gap:8px'>
+    <a href='/' style='flex:1;text-align:center;background:#0f172a;color:#f8fafc;text-decoration:none;border:1px solid #334155;padding:10px;border-radius:10px;font-size:13px'>Open Chat</a>
+    <a href='javascript:location.href="https://"+location.hostname+":${PortalCertManager.HTTPS_PORT}/video?mode=local&room=airchat"' style='flex:1;text-align:center;background:#0f172a;color:#3b82f6;text-decoration:none;border:1px solid #334155;padding:10px;border-radius:10px;font-size:13px'>Video Call (:8443)</a>
+  </div>
+</div></body></html>"""
+                        call.respondText(html, io.ktor.http.ContentType.Text.Html)
+                    }
                     post("/api/unlock") {
+                        val clientIp = call.request.origin.remoteHost
+                        if (pinRateLimiter.isBlocked(clientIp)) {
+                            call.respondText(
+                                "{\"ok\":false,\"error\":\"Too many attempts. Wait 60 seconds.\"}",
+                                io.ktor.http.ContentType.Application.Json,
+                                io.ktor.http.HttpStatusCode.TooManyRequests
+                            )
+                            return@post
+                        }
                         try {
                             val obj = org.json.JSONObject(call.receiveText())
                             val code = obj.optString("passcode", obj.optString("pin", "")).trim()
                             val required = activeRoomPasscode()
                             if (required.isEmpty() || code == required) {
+                                pinRateLimiter.recordSuccess(clientIp)
                                 call.response.cookies.append(
                                     name = PASSCODE_COOKIE,
                                     value = required,
@@ -396,10 +561,13 @@ document.getElementById('f').onsubmit = async (e) => {
                                 )
                                 call.respondText("{\"ok\":true}", io.ktor.http.ContentType.Application.Json)
                             } else {
+                                val blocked = pinRateLimiter.recordFailure(clientIp)
+                                val status = if (blocked) io.ktor.http.HttpStatusCode.TooManyRequests else io.ktor.http.HttpStatusCode.Unauthorized
+                                val msg = if (blocked) "Too many attempts. Wait 60 seconds." else "Incorrect room passcode"
                                 call.respondText(
-                                    "{\"ok\":false,\"error\":\"Incorrect room passcode\"}",
+                                    "{\"ok\":false,\"error\":\"$msg\"}",
                                     io.ktor.http.ContentType.Application.Json,
-                                    io.ktor.http.HttpStatusCode.Unauthorized
+                                    status
                                 )
                             }
                         } catch (e: Exception) {
@@ -505,16 +673,44 @@ document.getElementById('f').onsubmit = async (e) => {
                         try {
                             val apkFile = java.io.File(this@WebServerManager.context.applicationInfo.sourceDir)
                             if (apkFile.exists()) {
+                                val totalLen = apkFile.length()
                                 call.response.header("Access-Control-Allow-Origin", "*")
                                 call.response.header("Cache-Control", "no-cache, no-store, must-revalidate")
-                                call.response.header(io.ktor.http.HttpHeaders.ContentType, "application/vnd.android.package-archive")
-                                call.response.header(io.ktor.http.HttpHeaders.ContentLength, apkFile.length().toString())
                                 call.response.header("Accept-Ranges", "bytes")
                                 call.response.header(
                                     io.ktor.http.HttpHeaders.ContentDisposition,
                                     "attachment; filename=\"AirChat.apk\""
                                 )
-                                call.respondFile(apkFile)
+                                val range = ResumableTransferProtocol.parseHttpRange(
+                                    rangeHeader = call.request.headers["Range"],
+                                    totalLength = totalLen,
+                                    maxOpenEndedChunkBytes = totalLen
+                                )
+                                if (range != null) {
+                                    call.response.header("Content-Range", "bytes ${range.start}-${range.endInclusive}/$totalLen")
+                                    call.response.header(io.ktor.http.HttpHeaders.ContentLength, range.length.toString())
+                                    call.respondBytesWriter(
+                                        contentType = io.ktor.http.ContentType.parse("application/vnd.android.package-archive"),
+                                        status = io.ktor.http.HttpStatusCode.PartialContent
+                                    ) {
+                                        java.io.RandomAccessFile(apkFile, "r").use { raf ->
+                                            raf.seek(range.start)
+                                            val buf = ByteArray(64 * 1024)
+                                            var remaining = range.length
+                                            while (remaining > 0L) {
+                                                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                                val read = raf.read(buf, 0, toRead)
+                                                if (read <= 0) break
+                                                writeFully(buf, 0, read)
+                                                remaining -= read
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    call.response.header(io.ktor.http.HttpHeaders.ContentType, "application/vnd.android.package-archive")
+                                    call.response.header(io.ktor.http.HttpHeaders.ContentLength, totalLen.toString())
+                                    call.respondFile(apkFile)
+                                }
                             } else {
                                 call.respondText("APK file not found on device", status = io.ktor.http.HttpStatusCode.NotFound)
                             }
@@ -919,11 +1115,39 @@ document.getElementById('f').onsubmit = async (e) => {
                             val apkFile = File(this@WebServerManager.context.applicationInfo.sourceDir)
                             val dlName = if (BuildConfig.FLAVOR == "lite") "AirChat-lite.apk" else "AirChat.apk"
                             if (apkFile.exists()) {
+                                val totalLen = apkFile.length()
                                 call.response.header(io.ktor.http.HttpHeaders.ContentDisposition, "attachment; filename=\"$dlName\"")
-                                call.response.header(io.ktor.http.HttpHeaders.ContentType, "application/vnd.android.package-archive")
-                                call.response.header(io.ktor.http.HttpHeaders.ContentLength, apkFile.length().toString())
                                 call.response.header("Accept-Ranges", "bytes")
-                                call.respondFile(apkFile)
+                                val range = ResumableTransferProtocol.parseHttpRange(
+                                    rangeHeader = call.request.headers["Range"],
+                                    totalLength = totalLen,
+                                    maxOpenEndedChunkBytes = totalLen
+                                )
+                                if (range != null) {
+                                    call.response.header("Content-Range", "bytes ${range.start}-${range.endInclusive}/$totalLen")
+                                    call.response.header(io.ktor.http.HttpHeaders.ContentLength, range.length.toString())
+                                    call.respondBytesWriter(
+                                        contentType = io.ktor.http.ContentType.parse("application/vnd.android.package-archive"),
+                                        status = io.ktor.http.HttpStatusCode.PartialContent
+                                    ) {
+                                        java.io.RandomAccessFile(apkFile, "r").use { raf ->
+                                            raf.seek(range.start)
+                                            val buf = ByteArray(64 * 1024)
+                                            var remaining = range.length
+                                            while (remaining > 0L) {
+                                                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                                val read = raf.read(buf, 0, toRead)
+                                                if (read <= 0) break
+                                                writeFully(buf, 0, read)
+                                                remaining -= read
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    call.response.header(io.ktor.http.HttpHeaders.ContentType, "application/vnd.android.package-archive")
+                                    call.response.header(io.ktor.http.HttpHeaders.ContentLength, totalLen.toString())
+                                    call.respondFile(apkFile)
+                                }
                             } else {
                                 call.respondText("APK not found", status = io.ktor.http.HttpStatusCode.NotFound)
                             }
@@ -957,15 +1181,15 @@ document.getElementById('f').onsubmit = async (e) => {
                                     call.response.header("Cache-Control", "public, max-age=86400")
                                     call.response.header(io.ktor.http.HttpHeaders.ContentDisposition, "$dispositionType; filename=\"${file.name}\"")
 
-                                    if (!isDownloadParam && rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLength > 0) {
-                                        val rangeSpec = rangeHeader.removePrefix("bytes=").substringBefore(",")
-                                        val parts = rangeSpec.split("-")
-                                        val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
-                                        val end = parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.toLongOrNull()
-                                            ?: minOf(start + 2 * 1024 * 1024L - 1L, totalLength - 1L)
-                                        val safeStart = start.coerceIn(0L, totalLength - 1L)
-                                        val safeEnd = end.coerceIn(safeStart, totalLength - 1L)
-                                        val chunkLen = safeEnd - safeStart + 1L
+                                    val parsedRange = ResumableTransferProtocol.parseHttpRange(
+                                        rangeHeader = rangeHeader,
+                                        totalLength = totalLength,
+                                        maxOpenEndedChunkBytes = if (isDownloadParam) totalLength else 2L * 1024L * 1024L
+                                    )
+                                    if (parsedRange != null) {
+                                        val safeStart = parsedRange.start
+                                        val safeEnd = parsedRange.endInclusive
+                                        val chunkLen = parsedRange.length
 
                                         call.response.header("Content-Range", "bytes $safeStart-$safeEnd/$totalLength")
                                         call.response.header(io.ktor.http.HttpHeaders.ContentLength, chunkLen.toString())

@@ -1,3 +1,28 @@
 <resources>
     <string name="app_name">AirChat</string>
+    <string name="acap_card_title">Smart Connection</string>
+    <string name="acap_card_subtitle">Auto-picks the best way to send messages, calls &amp; files</string>
+    <string name="acap_open_lab">Open</string>
+    <string name="acap_lab_title">Smart Connection</string>
+    <string name="acap_run_benchmark">Run 3-Hop Loss Stress Test</string>
+    <string name="acap_export_csv">Export Telemetry CSV</string>
+    <string name="acap_chaos_title">Chaos Fault Injector</string>
+    <string name="acap_neighbors_title">Live Neighbor Link Table (ETX)</string>
+    <string name="acap_no_neighbors">No active peers yet. Turn on Bluetooth/Wi-Fi or run the test below.</string>
+    <string name="acap_radio_plane_title">Everyday Settings</string>
+    <string name="acap_sleep_offload_label">Battery-Saving Standby</string>
+    <string name="acap_sleep_offload_subtitle">Keeps listening for nearby messages while saving battery</string>
+    <string name="acap_auto_router_title">Auto-Router Simulator</string>
+    <string name="acap_auto_router_subtitle">Preview how the app picks speed, range &amp; power automatically</string>
+    <string name="acap_voice_autoplay_label">Auto-Play Voice Notes</string>
+    <string name="acap_phase_cd_title">Range &amp; Privacy</string>
+    <string name="acap_nan_toggle_label">Direct Nearby Discovery</string>
+    <string name="acap_aead_label">Private Room Lock</string>
+    <string name="hce_service_description">AirChat Tap-to-Join Wi-Fi &amp; Share Link</string>
+    <string name="hybrid_swarm_title">Quick Share &amp; Connect</string>
+    <string name="hybrid_swarm_subtitle">Share files, links, and chats nearby or online</string>
+    <string name="hybrid_open_swarm">Open</string>
+    <string name="hybrid_tab_connect">Connect</string>
+    <string name="hybrid_tab_swarm">Share</string>
+    <string name="hybrid_tab_beacon">SOS &amp; Range</string>
 </resources>

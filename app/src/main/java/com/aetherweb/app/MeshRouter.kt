@@ -194,12 +194,44 @@ class MeshRouter(private var localNodeId: String, private val cryptoManager: Cry
             return
         }
 
+        // Enforce per-peer token bucket (DoS & broadcast-storm defense)
+        val bucket = peerRateLimiters.getOrPut(message.senderId) { TokenBucket() }
+        if (!bucket.tryConsume()) {
+            Log.w("MeshRouter", "Rate-limited flooded peer: ${message.senderId}")
+            return
+        }
+
+        // Optional Chaos Fault Injector evaluation (active only when toggled on in ACAP Lab)
+        val hopCount = (MAX_TTL_HOPS - message.ttl).coerceAtLeast(0)
+        if (com.aetherweb.app.acap.AcapEngine.chaosInjector.shouldDrop(hopCount)) {
+            com.aetherweb.app.acap.AcapEngine.recordNeighborSeen(
+                nodeId = message.senderId,
+                displayName = message.senderName,
+                radioTier = com.aetherweb.app.acap.RadioTier.BLE_LEGACY,
+                delivered = false
+            )
+            com.aetherweb.app.acap.AcapEngine.encodeAndTrack(
+                messageUuid = message.messageId,
+                senderId = message.senderId,
+                payloadJson = message.payload,
+                ttl = message.ttl,
+                radioTier = com.aetherweb.app.acap.RadioTier.BLE_LEGACY,
+                hopCount = hopCount,
+                status = "DROPPED"
+            )
+            return
+        }
+
         val now = System.currentTimeMillis()
+
+        val compactMsgId = com.aetherweb.app.acap.AcapCodec.compactMsgId(message.messageId)
+        val priority = com.aetherweb.app.acap.AcapEngine.classifyPriority(message.payload)
+        com.aetherweb.app.acap.AcapEngine.trickleController.recordOverheard(compactMsgId)
 
         // Deduplication Check (prevent infinite flood loops)
         val cacheKey = if (message.nonce != 0L) "${message.messageId}_${message.nonce}" else message.messageId
         if (messageCache.containsKey(cacheKey) || messageCache.containsKey(message.messageId)) {
-            Log.d("MeshRouter", "Duplicate message dropped: ${message.messageId}")
+            Log.d("MeshRouter", "Duplicate message dropped (Trickle overheard++): ${message.messageId}")
             return
         }
 
@@ -207,8 +239,28 @@ class MeshRouter(private var localNodeId: String, private val cryptoManager: Cry
         messageCache[message.messageId] = now
         Log.i("MeshRouter", "New mesh message received: ${message.messageId} from ${message.senderId}")
 
-        // bitchat parity: every packet refreshes BLE presence ("who's around")
+        // Update presence + ACAP neighbor link table
         PresenceManager.onPeerSeen(message.senderId, message.senderName)
+        val activeTier = if (com.aetherweb.app.WifiClusterBridgeManager.hasFastWifiRoute(message.senderId)) {
+            com.aetherweb.app.acap.RadioTier.WIFI_DIRECT_LAN
+        } else {
+            com.aetherweb.app.acap.RadioTier.BLE_LEGACY
+        }
+        com.aetherweb.app.acap.AcapEngine.recordNeighborSeen(
+            nodeId = message.senderId,
+            displayName = message.senderName,
+            radioTier = activeTier,
+            delivered = true
+        )
+        com.aetherweb.app.acap.AcapEngine.encodeAndTrack(
+            messageUuid = message.messageId,
+            senderId = message.senderId,
+            payloadJson = message.payload,
+            ttl = message.ttl,
+            radioTier = activeTier,
+            hopCount = hopCount,
+            status = "DELIVERED"
+        )
 
         if (message.payload.startsWith("CHUNK:")) {
             handleChunk(message)
@@ -217,14 +269,23 @@ class MeshRouter(private var localNodeId: String, private val cryptoManager: Cry
         }
 
         val newTtl = message.ttl - 1
-        if (newTtl > 0 && shouldRelay(newTtl)) {
+        if (newTtl > 0) {
             val rebroadcastMessage = message.copy(ttl = newTtl)
-            Log.d("MeshRouter", "Rebroadcasting message ${message.messageId} with TTL $newTtl")
-            // bitchat parity: 8–26 ms relay jitter prevents synchronized rebroadcast collisions
+            val linkScore = com.aetherweb.app.acap.AcapEngine.linkTable.selectBestRelays(priority, 1)
+                .firstOrNull()?.relayScore(priority) ?: 50f
+            val backoffMs = com.aetherweb.app.acap.AcapEngine.trickleController.computeBackoffMs(priority, linkScore)
             routerScope.launch {
-                delay(java.util.concurrent.ThreadLocalRandom.current().nextLong(8, 27))
-                _outboundBroadcasts.tryEmit(rebroadcastMessage)
-                onPacketRouted?.invoke()
+                val extraJitter = com.aetherweb.app.acap.AcapEngine.chaosInjector.sampleJitterMs()
+                delay(backoffMs + extraJitter)
+                // Trickle suppression: skip rebroadcast if neighbors already covered redundancy k
+                if (com.aetherweb.app.acap.AcapEngine.trickleController.shouldTransmitAfterBackoff(compactMsgId, priority)) {
+                    Log.d("MeshRouter", "Trickle-forwarding ${message.messageId} (TTL=$newTtl, backoff=${backoffMs}ms)")
+                    _outboundBroadcasts.tryEmit(rebroadcastMessage)
+                    onPacketRouted?.invoke()
+                } else {
+                    Log.d("MeshRouter", "Trickle-SUPPRESSED redundant relay of ${message.messageId}")
+                }
+                com.aetherweb.app.acap.AcapEngine.syncTrickleMetrics()
             }
         } else {
             Log.d("MeshRouter", "Message ${message.messageId} not relayed (TTL=$newTtl).")

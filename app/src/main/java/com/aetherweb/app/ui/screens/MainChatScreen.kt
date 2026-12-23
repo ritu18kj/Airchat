@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.aetherweb.app.*
+import com.aetherweb.app.hybrid.SharedDropIntake
 import com.aetherweb.app.ui.components.*
 
 data class ActiveToolInfo(val toolId: String, val title: String, val code: String, val lang: String)
@@ -82,6 +83,16 @@ fun MainChatScreen(
     }
     var selectedQrTab by remember { mutableIntStateOf(0) }
     var showTransportsSheet by remember { mutableStateOf(false) }
+    var showHybridSwarmSheet by remember { mutableStateOf(false) }
+    var hybridSwarmInitialTab by remember { mutableIntStateOf(0) }
+    val pendingSharedDrop by SharedDropIntake.pendingDrop.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSharedDrop) {
+        if (pendingSharedDrop != null) {
+            hybridSwarmInitialTab = 1
+            showHybridSwarmSheet = true
+            SharedDropIntake.consumePendingDrop()
+        }
+    }
     var showCrossPlatformHubDialog by remember { mutableStateOf(false) }
     var selectedHubTab by remember { mutableIntStateOf(0) }
     var clipboardDraftInput by remember { mutableStateOf("") }
@@ -434,6 +445,21 @@ fun MainChatScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                hybridSwarmInitialTab = 0
+                                showHybridSwarmSheet = true
+                            },
+                            modifier = Modifier.testTag("header_hybrid_swarm_button")
+                        ) {
+                            Icon(
+                                Icons.Default.WifiTethering,
+                                contentDescription = "Drop & Swarm",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
 
                         if (uiState.isEmergencyMode) {
@@ -2365,6 +2391,13 @@ fun MainChatScreen(
                 onOpenSafetySos = { showSafetySosDialog = true },
                 onOpenImportBackup = { showImportBackupDialog = true },
                 onOpenDiagnostics = { showDiagnosticsDialog = true }
+            )
+        }
+
+        if (showHybridSwarmSheet) {
+            HybridSwarmSheet(
+                onDismiss = { showHybridSwarmSheet = false },
+                initialTab = hybridSwarmInitialTab
             )
         }
 

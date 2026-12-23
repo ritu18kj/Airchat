@@ -192,6 +192,8 @@ object MeshNetworkManager {
         meshRouter.localNodeName = android.os.Build.MODEL
 
         val appContext = context.applicationContext
+        com.aetherweb.app.acap.AcapEngine.init(appContext)
+        com.aetherweb.app.acap.AcapEngine.init(appContext)
 
         // Door 4: single handler for guest chat arriving over any web transport
         // (WebSocket via WebServerManager, or BLE GATT via BleMeshManager).
@@ -441,6 +443,8 @@ class MeshForegroundService : Service() {
                     applicationContext,
                     MeshNetworkManager._uiState.value.localUserName.ifBlank { Build.MODEL }
                 )
+                // Phase H: Start persistent Hybrid LAN discovery, Fountain RX, Data-Mule store & live NetworkCallback
+                com.aetherweb.app.hybrid.AppHybridRuntime.start(applicationContext)
                 IntercomEngine.start(applicationContext)
 
                 scope.launch {
@@ -727,6 +731,38 @@ class MeshForegroundService : Service() {
                             kotlinx.coroutines.delay(2500)
                         }
                     }
+                    val hasBle = manager.bleMeshManager?.activeNodes?.value?.isNotEmpty() == true
+                    val activeTier = when {
+                        hasWifi -> com.aetherweb.app.acap.RadioTier.WIFI_DIRECT_LAN
+                        hasBle -> com.aetherweb.app.acap.RadioTier.BLE_LEGACY
+                        else -> com.aetherweb.app.acap.RadioTier.DTN_DISK
+                    }
+                    if (!hasWifi && !hasBle) {
+                        com.aetherweb.app.acap.AcapEngine.enqueueDtnBundle(
+                            messageUuid = networkMessage.messageId,
+                            senderId = networkMessage.senderId,
+                            senderName = networkMessage.senderName,
+                            payloadJson = networkMessage.payload,
+                            ttl = networkMessage.ttl
+                        )
+                        com.aetherweb.app.acap.AcapEngine.encodeAndTrack(
+                            messageUuid = networkMessage.messageId,
+                            senderId = networkMessage.senderId,
+                            payloadJson = networkMessage.payload,
+                            ttl = networkMessage.ttl,
+                            radioTier = com.aetherweb.app.acap.RadioTier.DTN_DISK,
+                            status = "DTN_QUEUED"
+                        )
+                    } else {
+                        com.aetherweb.app.acap.AcapEngine.encodeAndTrack(
+                            messageUuid = networkMessage.messageId,
+                            senderId = networkMessage.senderId,
+                            payloadJson = networkMessage.payload,
+                            ttl = networkMessage.ttl,
+                            radioTier = activeTier,
+                            status = "DELIVERED"
+                        )
+                    }
                 } catch(e: Exception) {
                     Log.e("MeshForeground", "Error broadcasting outbound packet", e)
                     DiagnosticLogger.log("Message Lifecycle", "Broadcast Error", "Error broadcasting outbound packet: ${e.message}", EventStatus.ERROR)
@@ -779,6 +815,19 @@ class MeshForegroundService : Service() {
             scope.launch {
                 manager.bleMeshManager?.activeNodes?.collect { nodes ->
                     currentBleNodes = nodes
+                    nodes.forEach { n ->
+                        com.aetherweb.app.acap.AcapEngine.recordNeighborSeen(
+                            nodeId = n.id,
+                            displayName = n.name,
+                            radioTier = if (manager.bleMeshManager?.isCodedPhySupported == true) {
+                                com.aetherweb.app.acap.RadioTier.BLE_CODED_PHY
+                            } else {
+                                com.aetherweb.app.acap.RadioTier.BLE_LEGACY
+                            },
+                            rssiDbm = n.signalStrength.takeIf { it < 0 } ?: -72,
+                            delivered = true
+                        )
+                    }
                     updateCombinedNodes()
                 }
             }
@@ -786,6 +835,16 @@ class MeshForegroundService : Service() {
             scope.launch {
                 manager.wifiSocketManager?.activeWifiNodes?.collect { nodesMap ->
                     currentWifiNodes = nodesMap
+                    nodesMap.forEach { (ip, name) ->
+                        com.aetherweb.app.acap.AcapEngine.recordNeighborSeen(
+                            nodeId = ip,
+                            displayName = name,
+                            radioTier = com.aetherweb.app.acap.RadioTier.WIFI_DIRECT_LAN,
+                            rssiDbm = -45,
+                            rttMs = 18f,
+                            delivered = true
+                        )
+                    }
                     updateCombinedNodes()
                 }
             }
@@ -1169,6 +1228,10 @@ class MeshForegroundService : Service() {
         scope.cancel()
         IntercomEngine.stop()
         MeshNetworkManager.hotspotManager?.stopHotspot()
+        com.aetherweb.app.acap.AcapEngine.wifiAwareNanManager?.stop()
+        com.aetherweb.app.hybrid.AppHybridRuntime.stop()
+        com.aetherweb.app.swarm.SwarmTransferEngine.relayClient.disconnect()
+        com.aetherweb.app.hybrid.AirChatHceService.disarm()
         com.aetherweb.app.LocalDnsServer.stop()
         MeshNetworkManager.webServerManager?.stopServer()
         MeshNetworkManager.bleMeshManager?.stopScanning()

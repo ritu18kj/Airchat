@@ -70,6 +70,9 @@ fun NetworkTabScreen(
     val apkSeedUrl = if (hasValidLan) "http://$lanIp:8080/download-apk" else ""
 
     var qrModeApk by remember { mutableStateOf(false) }
+    var showAcapLab by remember { mutableStateOf(false) }
+    val acapMode by com.aetherweb.app.acap.AcapEngine.modeController.currentMode.collectAsStateWithLifecycle()
+    val acapDtnCount by com.aetherweb.app.acap.AcapEngine.dtnPendingCount.collectAsStateWithLifecycle()
     var passcodeDraft by remember(intercomState.roomPasscode) { mutableStateOf(intercomState.roomPasscode) }
     var hubIpDraft by remember(intercomState.manualHubIp) { mutableStateOf(intercomState.manualHubIp) }
     var sharedFiles by remember { mutableStateOf(MeshStorageManager.getAllSharedFiles(context)) }
@@ -173,6 +176,66 @@ fun NetworkTabScreen(
                         text = "Stays on your existing Wi-Fi router — mobile & laptop internet remain 100% unaffected.",
                         color = WhatsAppSubtleText,
                         fontSize = 11.5.sp
+                    )
+                }
+            }
+        }
+
+        // 1b. ACAP v1 Adaptive Network Engine & Chaos Stress Lab
+        item {
+            Surface(
+                onClick = { showAcapLab = true },
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("network_acap_lab_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Hub,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(com.aetherweb.app.R.string.acap_card_title),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = if (acapDtnCount > 0) "Active • $acapDtnCount message(s) waiting to send" else "Working automatically",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(com.aetherweb.app.R.string.acap_card_subtitle),
+                            color = WhatsAppSubtleText,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Open Smart Connection",
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -590,6 +653,10 @@ fun NetworkTabScreen(
                 }
             }
         }
+    }
+
+    if (showAcapLab) {
+        AcapLabSheet(onDismiss = { showAcapLab = false })
     }
 }
 

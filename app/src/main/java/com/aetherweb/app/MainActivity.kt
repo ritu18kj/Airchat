@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyLockscreenCallFlagsIfNeeded(intent)
+        com.aetherweb.app.hybrid.SharedDropIntake.handleIncomingIntent(this, intent)
     }
 
     private val viewModel: MeshViewModel by viewModels()
@@ -108,6 +109,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyLockscreenCallFlagsIfNeeded(intent)
+        com.aetherweb.app.hybrid.SharedDropIntake.handleIncomingIntent(this, intent)
         // bitchat parity: stable mesh identity across restarts (idempotent)
         com.aetherweb.app.MeshNetworkManager.initPersistentIdentity(this)
         CallManager.init(this)

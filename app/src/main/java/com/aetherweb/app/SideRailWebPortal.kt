@@ -21,6 +21,11 @@ object SideRailWebPortal {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#0b141a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/pwa-icon.svg">
+<link rel="apple-touch-icon" href="/pwa-icon.svg">
 <title>AirChat · $safeHost</title>
 <style>
   :root {
@@ -567,6 +572,33 @@ object SideRailWebPortal {
     e.target.textContent = 'Sent ✓';
     setTimeout(() => e.target.textContent = 'Send to Phone', 1200);
   };
+
+  // Offline PWA registration + 1-tap Install button
+  let deferredInstallPrompt = null;
+  const installBtn = document.createElement('button');
+  installBtn.className = 'pill-btn cyan';
+  installBtn.textContent = '📲 Save Offline';
+  installBtn.style.display = 'none';
+  installBtn.onclick = async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    try { await deferredInstallPrompt.userChoice; } catch (_) {}
+    deferredInstallPrompt = null;
+    installBtn.style.display = 'none';
+  };
+  document.querySelector('.top-actions')?.prepend(installBtn);
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    installBtn.style.display = 'inline-flex';
+  });
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+    });
+  }
 
   loadHistory();
   connectWs();

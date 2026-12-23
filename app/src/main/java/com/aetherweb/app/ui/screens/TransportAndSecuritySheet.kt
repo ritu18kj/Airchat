@@ -177,9 +177,9 @@ fun TransportAndSecuritySheet(
                                 modifier = Modifier.size(20.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Standby Radio Mode", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text("Battery Mode", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                 Text(
-                                    text = if (uiState.isAppSleeping) "All mesh radios OFF" else uiState.bleDutyCycleLabel,
+                                    text = if (uiState.isAppSleeping) "Paused to save battery" else "Balances range and battery life automatically",
                                     color = WhatsAppSubtleText,
                                     fontSize = 11.sp
                                 )

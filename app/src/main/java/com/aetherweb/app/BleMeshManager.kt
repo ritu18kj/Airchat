@@ -56,8 +56,11 @@ class BleMeshManager(
     private val MESH_WIFI_BRIDGE_CHAR_UUID = UUID.fromString("0000FEAC-0000-1000-8000-00805F9B34FB")
     // Dedicated 16-bit ServiceData UUID for connectionless ScanResponse Wi-Fi frames (0xB0 / 0xB1)
     private val WIFI_SCAN_RESP_UUID = UUID.fromString("0000FEAD-0000-1000-8000-00805F9B34FB")
+    // Connectionless ACAP v1 Extended Advertising UUID (BLE Coded PHY S=8 / zero-GATT broadcast)
+    private val ACAP_ADV_UUID = BlePendingIntentReceiver.ACAP_ADV_UUID
     private val PARCEL_UUID = ParcelUuid(MESH_SERVICE_UUID)
     private val WIFI_BEACON_PARCEL_UUID = ParcelUuid(WIFI_SCAN_RESP_UUID)
+    private val ACAP_ADV_PARCEL_UUID = BlePendingIntentReceiver.ACAP_ADV_PARCEL_UUID
 
     // Door 4 (BLE + browser): web-guest chat characteristic
     private val MESH_WEB_CHAR_UUID = UUID.fromString("ca7061c5-06fc-4258-9ed5-e04a8f6a02fa")
@@ -133,9 +136,14 @@ class BleMeshManager(
                         if (currentDutyCycle != BleDutyCycle.ECO_STANDBY) {
                             setDutyCycleMode(BleDutyCycle.ECO_SAVER)
                         }
+                        if (com.aetherweb.app.acap.AcapEngine.sleepOffloadEnabled.value && !emergencyMode) {
+                            startHardwareOffloadSleepScan()
+                        }
                     }
                     android.content.Intent.ACTION_SCREEN_ON -> {
+                        stopHardwareOffloadSleepScan()
                         if (currentDutyCycle == BleDutyCycle.ECO_SAVER) setDutyCycleMode(BleDutyCycle.BALANCED)
+                        if (shouldScan && !isScanning) startSingleScanSession()
                     }
                     android.content.Intent.ACTION_BATTERY_LOW -> setDutyCycleMode(BleDutyCycle.ECO_STANDBY)
                     android.content.Intent.ACTION_BATTERY_OKAY -> {
@@ -728,6 +736,18 @@ class BleMeshManager(
                 }
             }
 
+            // 0. Connectionless ACAP v1 Extended Advertising frame (zero GATT handshake, Coded PHY S=8 ready)
+            val acapFrameBytes = result.scanRecord?.getServiceData(ACAP_ADV_PARCEL_UUID)
+            if (acapFrameBytes != null && acapFrameBytes.isNotEmpty()) {
+                val tier = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                    result.primaryPhy == BluetoothDevice.PHY_LE_CODED) {
+                    com.aetherweb.app.acap.RadioTier.BLE_CODED_PHY
+                } else {
+                    com.aetherweb.app.acap.RadioTier.BLE_LEGACY
+                }
+                onConnectionlessAcapFrameReceived(device.address, acapFrameBytes, tier, rssi)
+            }
+
             // 1. Inspect connectionless ScanResponse Wi-Fi Credential frames (0xB0 = SSID+IP, 0xB1 = Password+PIN)
             // Zero GATT connection needed — resolves Wi-Fi credentials in ~1.1s on 100% of active scanners!
             val wifiScanFrame = result.scanRecord?.getServiceData(WIFI_BEACON_PARCEL_UUID)
@@ -1159,8 +1179,11 @@ class BleMeshManager(
             if (now - lastScanStartTimestampMs < 6500L) return
             lastScanStartTimestampMs = now
 
-            val filter = ScanFilter.Builder()
+            val legacyFilter = ScanFilter.Builder()
                 .setServiceUuid(PARCEL_UUID)
+                .build()
+            val acapFilter = ScanFilter.Builder()
+                .setServiceUuid(ACAP_ADV_PARCEL_UUID)
                 .build()
             val isActiveWindow = emergencyMode ||
                 currentDutyCycle == BleDutyCycle.HIGH_ACTIVITY ||
@@ -1174,14 +1197,242 @@ class BleMeshManager(
                 settingsBuilder.setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
             }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                settingsBuilder.setPhy(if (emergencyMode || longRangeMode) ScanSettings.PHY_LE_ALL_SUPPORTED else BluetoothDevice.PHY_LE_1M)
+                val useLongRange = emergencyMode || longRangeMode
+                settingsBuilder.setLegacy(!useLongRange)
+                settingsBuilder.setPhy(if (useLongRange) ScanSettings.PHY_LE_ALL_SUPPORTED else BluetoothDevice.PHY_LE_1M)
+                com.aetherweb.app.acap.AcapEngine.setCodedPhySupported(
+                    btAdapter.isLeCodedPhySupported && btAdapter.isLeExtendedAdvertisingSupported
+                )
             }
             try {
-                sc.startScan(listOf(filter), settingsBuilder.build(), scanCallback)
+                sc.startScan(listOf(legacyFilter, acapFilter), settingsBuilder.build(), scanCallback)
                 isScanning = true
             } catch (e: Exception) {
                 Log.e("BleMeshManager", "Failed to start single scan session", e)
             }
+        }
+    }
+
+    private fun buildWakePendingIntent(): android.app.PendingIntent {
+        val intent = android.content.Intent(BlePendingIntentReceiver.ACTION_BLE_WAKE_MATCH).apply {
+            setClass(context, BlePendingIntentReceiver::class.java)
+        }
+        val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
+        } else {
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return android.app.PendingIntent.getBroadcast(context, 4201, intent, flags)
+    }
+
+    /**
+     * Zero-CPU hardware-offloaded background listening (Doze-safe, ~2-4%/day target vs 15-40%/day).
+     */
+    fun startHardwareOffloadSleepScan() {
+        val sc = scanner ?: return
+        if (bluetoothAdapter?.isEnabled != true) return
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
+        try {
+            stopSingleScanSession()
+            val filters = listOf(
+                ScanFilter.Builder().setServiceUuid(PARCEL_UUID).build(),
+                ScanFilter.Builder().setServiceUuid(ACAP_ADV_PARCEL_UUID).build()
+            )
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                .setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH)
+                .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+                .setLegacy(false)
+                .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+                .build()
+            sc.startScan(filters, settings, buildWakePendingIntent())
+            Log.i("BleMeshManager", "Hardware-offloaded PendingIntent BLE sleep scan armed")
+        } catch (e: Exception) {
+            Log.w("BleMeshManager", "Hardware-offload sleep scan unavailable: ${e.message}")
+        }
+    }
+
+    fun stopHardwareOffloadSleepScan() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
+        try {
+            scanner?.stopScan(buildWakePendingIntent())
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Triggered by BlePendingIntentReceiver when a real AirChat packet wakes the radio.
+     * Opens a short high-responsiveness burst window, then drops back to low-power sleep.
+     */
+    fun triggerBurstWindow(durationMs: Long = 12_000L) {
+        notifyPeerActivity()
+        if (!isScanning && bluetoothAdapter?.isEnabled == true) {
+            startSingleScanSession()
+            scope.launch {
+                delay(durationMs)
+                if (com.aetherweb.app.acap.AcapEngine.sleepOffloadEnabled.value &&
+                    System.currentTimeMillis() - lastPeerActivityTime >= durationMs) {
+                    stopSingleScanSession()
+                    startHardwareOffloadSleepScan()
+                }
+            }
+        }
+    }
+
+    /**
+     * Handles incoming connectionless ACAP v1 Extended Advertising frames (Coded PHY S=8 or 1M ExtAdv).
+     */
+    fun onConnectionlessAcapFrameReceived(
+        deviceAddress: String,
+        wireBytes: ByteArray,
+        tier: com.aetherweb.app.acap.RadioTier,
+        rssiDbm: Int
+    ) {
+        com.aetherweb.app.acap.AcapEngine.recordExtendedAdvRx()
+        com.aetherweb.app.acap.AcapEngine.recordNeighborSeen(
+            nodeId = deviceAddress,
+            radioTier = tier,
+            rssiDbm = rssiDbm,
+            delivered = true
+        )
+        // Phase H: Intercept 27-byte Crowd-Drop Beacon slices (`0xAC 0xB1`) for opportunistic bridge relay
+        if (com.aetherweb.app.beacon.CrowdBeaconRuntime.isBeaconFrame(wireBytes)) {
+            val recovered = com.aetherweb.app.beacon.CrowdBeaconRuntime.onWireFrameReceived(wireBytes)
+            if (recovered != null) {
+                Log.i("BleMeshManager", "Crowd-Drop Beacon reassembled ${recovered.size}B from $deviceAddress")
+            }
+            return
+        }
+        val decoded = com.aetherweb.app.acap.AcapCodec.decode(wireBytes, autoDecompress = true)
+        if (decoded !is com.aetherweb.app.acap.AcapDecodeResult.Ok) return
+        val pkt = decoded.packet
+        com.aetherweb.app.acap.AcapEngine.trickleController.recordOverheard(pkt.msgId)
+        com.aetherweb.app.acap.AcapEngine.syncTrickleMetrics()
+
+        if (pkt.isFragmented) {
+            val shard = com.aetherweb.app.acap.AcapShard.fromPayloadBytes(pkt.payload) ?: return
+            val res = com.aetherweb.app.acap.AcapEngine.reassembler.accept(shard)
+            if (res is com.aetherweb.app.acap.AcapFecFramer.Reassembler.Result.Complete) {
+                if (pkt.type == com.aetherweb.app.acap.AcapMessageType.VOICE_BURST) {
+                    val burst = com.aetherweb.app.acap.VoiceBurstFramer.VoiceBurstEnvelope.fromBytes(res.bytes)
+                    if (burst != null) {
+                        val isNew = com.aetherweb.app.acap.VoiceBurstPlayer.onVoiceBurstReceived(
+                            envelope = burst,
+                            healedByFec = res.healedByFec
+                        )
+                        Log.i("BleMeshManager", "Received ACAP Voice Burst id=${burst.burstId} new=$isNew (${burst.durationMs}ms, ${burst.encodedBytes.size}B, healedByFec=${res.healedByFec})")
+                    }
+                } else {
+                    val opened = com.aetherweb.app.acap.AcapPrivacy.openOrUnpad(
+                        payload = res.bytes,
+                        isEncrypted = pkt.isEncrypted,
+                        keyBytes32 = com.aetherweb.app.acap.AcapEngine.roomPrivacyKeyBytes
+                    ) ?: return
+                    emitDeduplicatedPacket(String(opened, StandardCharsets.UTF_8))
+                }
+            }
+        } else {
+            if (pkt.type != com.aetherweb.app.acap.AcapMessageType.VOICE_BURST) {
+                val opened = com.aetherweb.app.acap.AcapPrivacy.openOrUnpad(
+                    payload = pkt.payload,
+                    isEncrypted = pkt.isEncrypted,
+                    keyBytes32 = com.aetherweb.app.acap.AcapEngine.roomPrivacyKeyBytes
+                ) ?: return
+                emitDeduplicatedPacket(String(opened, StandardCharsets.UTF_8))
+            }
+        }
+    }
+
+    /**
+     * Broadcasts a compact ACAP v1 binary frame over connectionless Extended Advertising
+     * using BLE Coded PHY (S=8) when supported (up to ~240 bytes, zero GATT handshake!).
+     */
+    fun broadcastAcapExtendedFrame(wireBytes: ByteArray) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
+        val adapter = bluetoothAdapter ?: return
+        val adv = advertiser ?: return
+        if (!adapter.isEnabled || !adapter.isLeExtendedAdvertisingSupported) return
+        if (wireBytes.isEmpty() || wireBytes.size > 220) return
+
+        try {
+            val useCoded = adapter.isLeCodedPhySupported
+            val phy = if (useCoded) BluetoothDevice.PHY_LE_CODED else BluetoothDevice.PHY_LE_1M
+            val params = AdvertisingSetParameters.Builder()
+                .setLegacyMode(false)
+                .setConnectable(false)
+                .setInterval(AdvertisingSetParameters.INTERVAL_LOW)
+                .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
+                .setPrimaryPhy(phy)
+                .setSecondaryPhy(phy)
+                .build()
+            val extData = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addServiceUuid(ACAP_ADV_PARCEL_UUID)
+                .addServiceData(ACAP_ADV_PARCEL_UUID, wireBytes)
+                .build()
+            acapAdvertisingSet?.let {
+                try { adv.stopAdvertisingSet(acapAdvertiseSetCallback as AdvertisingSetCallback) } catch (_: Exception) {}
+            }
+            adv.startAdvertisingSet(params, extData, null, null, null, acapAdvertiseSetCallback as AdvertisingSetCallback)
+            com.aetherweb.app.acap.AcapEngine.recordExtendedAdvTx()
+        } catch (e: Exception) {
+            Log.w("BleMeshManager", "Extended Advertising ACAP frame failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Broadcasts sliced 27-byte Crowd-Drop Beacon frames over BLE Coded PHY / Extended Advertising.
+     * Any passing AirChat device reassembles them (via dual XOR parity) and uploads to Hybrid Relay.
+     */
+    fun broadcastCrowdBeaconSlices(payload: ByteArray, capsuleKey: ByteArray, onSent: ((Int) -> Unit)? = null) {
+        scope.launch {
+            val slices = try {
+                com.aetherweb.app.beacon.CrowdDropBeaconCodec.encodeCapsule(payload, capsuleKey)
+            } catch (_: Exception) {
+                onSent?.invoke(0)
+                return@launch
+            }
+            var count = 0
+            for (slice in slices) {
+                broadcastAcapExtendedFrame(slice.encode())
+                com.aetherweb.app.beacon.CrowdBeaconRuntime.recordTxSlice()
+                count++
+                kotlinx.coroutines.delay(140L)
+            }
+            onSent?.invoke(count)
+        }
+    }
+
+    /**
+     * Encodes an 8 kHz 16-bit mono PCM walkie-talkie burst using the active low-bitrate backend
+     * (AMR-NB 4.75 kbps or future Codec2 1.3 kbps), slices it into XOR-FEC Extended Advertising
+     * frames, and broadcasts them paced over BLE Coded PHY (S=8) with zero GATT handshake.
+     */
+    fun sendPttVoiceBurst(pcm8k16Bit: ByteArray, durationMs: Int, onResult: ((Int) -> Unit)? = null) {
+        scope.launch {
+            val backend = com.aetherweb.app.acap.VoiceBurstFramer.activeBackend
+            val encoded = backend.encodePcm8k16Bit(pcm8k16Bit)
+            if (encoded == null || encoded.isEmpty()) {
+                Log.w("BleMeshManager", "Voice burst encode failed using ${backend.codecLabel}")
+                onResult?.invoke(0)
+                return@launch
+            }
+            val burstId = System.nanoTime() xor MeshNetworkManager.localNodeId.hashCode().toLong()
+            val codecCode: Byte = if (backend == com.aetherweb.app.acap.Codec2PlaceholderBackend) 2 else 1
+            val envelope = com.aetherweb.app.acap.VoiceBurstFramer.VoiceBurstEnvelope(
+                burstId = burstId,
+                codecCode = codecCode,
+                durationMs = durationMs,
+                encodedBytes = encoded
+            )
+            val senderTag = com.aetherweb.app.acap.AcapPrivacy.rotatingRoutingTag(MeshNetworkManager.localNodeId)
+            val frames = com.aetherweb.app.acap.VoiceBurstFramer.packetizeForCodedPhy(envelope, senderTag = senderTag, ttl = 5)
+            frames.forEach { wire ->
+                broadcastAcapExtendedFrame(wire)
+                delay(75L) // Pace Extended Advertising sets so PHY airtime never collides
+            }
+            Log.i("BleMeshManager", "Transmitted PTT Voice Burst id=$burstId (${frames.size} FEC frames, ${encoded.size}B ${backend.codecLabel})")
+            onResult?.invoke(frames.size)
         }
     }
 
@@ -1342,6 +1593,7 @@ class BleMeshManager(
         dutyCycleJob?.cancel()
         dutyCycleJob = null
         stopSingleScanSession()
+        stopHardwareOffloadSleepScan()
         try {
             gattServer?.clearServices()
             gattServer?.close()
@@ -1357,6 +1609,20 @@ class BleMeshManager(
             } catch (e: Exception) {}
             isAdvertising = false
         }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && adv != null) {
+            try {
+                if (currentAdvertisingSet != null) {
+                    adv.stopAdvertisingSet(advertiseSetCallback as AdvertisingSetCallback)
+                    currentAdvertisingSet = null
+                }
+            } catch (_: Exception) {}
+            try {
+                if (acapAdvertisingSet != null) {
+                    adv.stopAdvertisingSet(acapAdvertiseSetCallback as AdvertisingSetCallback)
+                    acapAdvertisingSet = null
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     private var currentAdvertisingSet: AdvertisingSet? = null
@@ -1364,6 +1630,15 @@ class BleMeshManager(
         object : AdvertisingSetCallback() {
             override fun onAdvertisingSetStarted(advertisingSet: AdvertisingSet?, txPower: Int, status: Int) {
                 currentAdvertisingSet = advertisingSet
+            }
+        }
+    } else null
+
+    private var acapAdvertisingSet: AdvertisingSet? = null
+    private val acapAdvertiseSetCallback = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        object : AdvertisingSetCallback() {
+            override fun onAdvertisingSetStarted(advertisingSet: AdvertisingSet?, txPower: Int, status: Int) {
+                acapAdvertisingSet = advertisingSet
             }
         }
     } else null
@@ -1391,6 +1666,20 @@ class BleMeshManager(
         val adv = advertiser
         if (btAdapter?.isEnabled == true && adv != null) {
             broadcastQueue.trySend(payload)
+            // Connectionless ACAP v1 Extended Advertising burst (zero GATT handshake, Coded PHY S=8)
+            try {
+                val acapWire = com.aetherweb.app.acap.AcapEngine.encodeAndTrack(
+                    messageUuid = UUID.randomUUID().toString(),
+                    senderId = MeshNetworkManager.localNodeId,
+                    payloadJson = payload,
+                    ttl = MeshRouter.MAX_TTL_HOPS,
+                    radioTier = if (isCodedPhySupported) com.aetherweb.app.acap.RadioTier.BLE_CODED_PHY else com.aetherweb.app.acap.RadioTier.BLE_LEGACY,
+                    status = "DELIVERED"
+                )
+                if (acapWire.size <= 220) {
+                    broadcastAcapExtendedFrame(acapWire)
+                }
+            } catch (_: Exception) {}
             // Also actively push compact packet to recently discovered BLE nodes in background
             val nodes = _activeNodes.value
             if (!payload.contains("\"sys_handshake\"") && nodes.isNotEmpty()) {

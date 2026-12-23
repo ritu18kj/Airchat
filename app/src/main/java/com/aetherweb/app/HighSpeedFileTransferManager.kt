@@ -116,56 +116,72 @@ class HighSpeedFileTransferManager(private val context: Context) {
                 out.writeUTF(manifest)
                 out.flush()
 
-                // 2. Wait for receiver ACK
+                // 2. Wait for receiver ACK (READY_TO_STREAM or RESUME_FROM:<offsetBytes>)
                 val ack = input.readUTF()
-                if (ack != "READY_TO_STREAM") {
-                    throw IOException("Receiver rejected stream: $ack")
+                val resumeOffset = ResumableTransferProtocol.parseResumeAck(ack, fileSize)
+                    ?: throw IOException("Receiver rejected stream: $ack")
+                if (resumeOffset > 0L) {
+                    DiagnosticLogger.log("HighSpeedTransfer", "Resume", "Resuming $fileName from ${resumeOffset / 1024} KB", EventStatus.INFO)
                 }
 
                 // 3. Adaptive Chunking & Network Throttling for Weak 2G / Satellite Links
                 val isDataSaver = MeshNetworkManager._uiState.value.isDataSaverEnabled
                 val effectiveChunkSize = if (isDataSaver) 32 * 1024 else CHUNK_SIZE
                 val buffer = ByteArray(effectiveChunkSize)
-                var bytesSent = 0L
+                var bytesSent = resumeOffset
                 var lastTime = System.currentTimeMillis()
-                var lastBytes = 0L
+                var lastBytes = resumeOffset
+
+                if (resumeOffset > 0L) {
+                    _transferState.update {
+                        it.copy(
+                            bytesTransferred = resumeOffset,
+                            progressPercent = if (fileSize > 0) ((resumeOffset * 100) / fileSize).toInt() else 0
+                        )
+                    }
+                }
 
                 if (isDataSaver) {
                     DiagnosticLogger.log("Network Optimizer", "Throttled Transfer", "Applying 2G/Satellite rate throttling with 32KB pacing", EventStatus.INFO)
                 }
 
-                val contentStream = context.contentResolver.openInputStream(uri)
-                    ?: throw IOException("Failed to open file stream for $uri")
-                contentStream.use { fileIn ->
-                    while (isActive) {
-                        val read = fileIn.read(buffer, 0, effectiveChunkSize)
-                        if (read == -1) break
-
-                        out.write(buffer, 0, read)
-                        bytesSent += read
-
-                        // Network Throttling: Pace 2G/Satellite transmissions to prevent buffer overflows
-                        if (isDataSaver) {
-                            kotlinx.coroutines.delay(30)
+                if (bytesSent < fileSize) {
+                    val contentStream = context.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Failed to open file stream for $uri")
+                    contentStream.use { fileIn ->
+                        if (resumeOffset > 0L) {
+                            ResumableTransferProtocol.skipFully(fileIn, resumeOffset)
                         }
+                        while (isActive) {
+                            val read = fileIn.read(buffer, 0, effectiveChunkSize)
+                            if (read == -1) break
 
-                        val now = System.currentTimeMillis()
-                        val elapsed = now - lastTime
-                        if (elapsed >= 400) {
-                            val speed = ((bytesSent - lastBytes).toDouble() / (1024.0 * 1024.0)) / (elapsed.toDouble() / 1000.0)
-                            val percent = if (fileSize > 0) ((bytesSent * 100) / fileSize).toInt() else 0
-                            _transferState.update {
-                                it.copy(
-                                    bytesTransferred = bytesSent,
-                                    speedMBps = (speed * 10).toInt() / 10.0,
-                                    progressPercent = percent
-                                )
+                            out.write(buffer, 0, read)
+                            bytesSent += read
+
+                            // Network Throttling: Pace 2G/Satellite transmissions to prevent buffer overflows
+                            if (isDataSaver) {
+                                kotlinx.coroutines.delay(30)
                             }
-                            lastTime = now
-                            lastBytes = bytesSent
+
+                            val now = System.currentTimeMillis()
+                            val elapsed = now - lastTime
+                            if (elapsed >= 400) {
+                                val speed = ((bytesSent - lastBytes).toDouble() / (1024.0 * 1024.0)) / (elapsed.toDouble() / 1000.0)
+                                val percent = if (fileSize > 0) ((bytesSent * 100) / fileSize).toInt() else 0
+                                _transferState.update {
+                                    it.copy(
+                                        bytesTransferred = bytesSent,
+                                        speedMBps = (speed * 10).toInt() / 10.0,
+                                        progressPercent = percent
+                                    )
+                                }
+                                lastTime = now
+                                lastBytes = bytesSent
+                            }
                         }
+                        out.flush()
                     }
-                    out.flush()
                 }
 
                 // 4. Verify Integrity ACK
@@ -220,7 +236,17 @@ class HighSpeedFileTransferManager(private val context: Context) {
             val expectedSha256 = manifest.getString("sha256")
 
             val destFile = MeshStorageManager.getCacheFile(context, fileName)
-            val tempFile = File(destFile.parentFile, "${destFile.name}.download")
+            val tempFile = File(destFile.parentFile, "${destFile.name}.airchat.part")
+            val metaFile = File(destFile.parentFile, "${destFile.name}.airchat.meta")
+
+            // Check if a verified partial download for this exact SHA-256 + size exists
+            val resumeOffset = ResumableTransferProtocol.resolveResumeOffset(
+                partFile = tempFile,
+                metaFile = metaFile,
+                expectedSha256 = expectedSha256,
+                expectedSize = fileSize
+            )
+            ResumableTransferProtocol.saveResumeMeta(metaFile, expectedSha256, fileSize)
 
             _transferState.update {
                 FileTransferProgress(
@@ -228,70 +254,83 @@ class HighSpeedFileTransferManager(private val context: Context) {
                     isSender = false,
                     fileName = fileName,
                     totalBytes = fileSize,
-                    bytesTransferred = 0L
+                    bytesTransferred = resumeOffset,
+                    progressPercent = if (fileSize > 0) ((resumeOffset * 100) / fileSize).toInt() else 0
                 )
             }
 
-            // 2. Acknowledge Ready
-            outputStream.writeUTF("READY_TO_STREAM")
+            // 2. Acknowledge Ready or Resume Offset
+            outputStream.writeUTF(ResumableTransferProtocol.formatResumeAck(resumeOffset))
             outputStream.flush()
 
-            // 3. Receive 1MB chunks and compute SHA-256 rolling digest
-            val digest = MessageDigest.getInstance("SHA-256")
+            // 3. Append remaining 1MB chunks to .airchat.part (preserve on disconnect!)
             val buffer = ByteArray(CHUNK_SIZE)
-            var totalReceived = 0L
+            var totalReceived = resumeOffset
             var lastTime = System.currentTimeMillis()
-            var lastBytes = 0L
+            var lastBytes = resumeOffset
 
-            FileOutputStream(tempFile).use { fileOut ->
-                while (totalReceived < fileSize) {
-                    val remaining = fileSize - totalReceived
-                    val toRead = minOf(CHUNK_SIZE.toLong(), remaining).toInt()
-                    val read = inputStream.read(buffer, 0, toRead)
-                    if (read == -1) break
+            if (totalReceived < fileSize) {
+                FileOutputStream(tempFile, resumeOffset > 0L).use { fileOut ->
+                    while (totalReceived < fileSize) {
+                        val remaining = fileSize - totalReceived
+                        val toRead = minOf(CHUNK_SIZE.toLong(), remaining).toInt()
+                        val read = inputStream.read(buffer, 0, toRead)
+                        if (read == -1) break
 
-                    fileOut.write(buffer, 0, read)
-                    digest.update(buffer, 0, read)
-                    totalReceived += read
+                        fileOut.write(buffer, 0, read)
+                        totalReceived += read
 
-                    val now = System.currentTimeMillis()
-                    val elapsed = now - lastTime
-                    if (elapsed >= 400) {
-                        val speed = ((totalReceived - lastBytes).toDouble() / (1024.0 * 1024.0)) / (elapsed.toDouble() / 1000.0)
-                        val percent = if (fileSize > 0) ((totalReceived * 100) / fileSize).toInt() else 0
-                        _transferState.update {
-                            it.copy(
-                                bytesTransferred = totalReceived,
-                                speedMBps = (speed * 10).toInt() / 10.0,
-                                progressPercent = percent
-                            )
+                        val now = System.currentTimeMillis()
+                        val elapsed = now - lastTime
+                        if (elapsed >= 400) {
+                            val speed = ((totalReceived - lastBytes).toDouble() / (1024.0 * 1024.0)) / (elapsed.toDouble() / 1000.0)
+                            val percent = if (fileSize > 0) ((totalReceived * 100) / fileSize).toInt() else 0
+                            _transferState.update {
+                                it.copy(
+                                    bytesTransferred = totalReceived,
+                                    speedMBps = (speed * 10).toInt() / 10.0,
+                                    progressPercent = percent
+                                )
+                            }
+                            lastTime = now
+                            lastBytes = totalReceived
                         }
-                        lastTime = now
-                        lastBytes = totalReceived
                     }
+                    fileOut.flush()
                 }
-                fileOut.flush()
             }
 
-            // 4. Verify SHA-256 hash and file size completeness
-            val calculatedHash = digest.digest().joinToString("") { "%02x".format(it) }
-            val isVerified = (totalReceived == fileSize) && calculatedHash.equals(expectedSha256, ignoreCase = true)
+            // 4. Verify completeness first; preserve .part file if interrupted mid-flight!
+            val isComplete = totalReceived == fileSize
+            val isVerified = if (isComplete) {
+                val calculatedHash = ResumableTransferProtocol.computeSha256(tempFile)
+                calculatedHash.equals(expectedSha256, ignoreCase = true)
+            } else {
+                false
+            }
 
             try {
-                outputStream.writeUTF(if (isVerified) "VERIFIED_OK" else "CHECKSUM_FAIL")
+                outputStream.writeUTF(
+                    if (isVerified) ResumableTransferProtocol.VERIFIED_OK
+                    else ResumableTransferProtocol.CHECKSUM_FAIL
+                )
                 outputStream.flush()
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to send verification status to sender", e)
             }
 
             if (isVerified) {
-                // Atomically move completed verified file to destination
                 if (destFile.exists()) destFile.delete()
                 tempFile.renameTo(destFile)
-                // Storage Footprint: Automatically enforce 1 GB threshold on incoming media
+                metaFile.delete()
                 MeshStorageManager.autoPurgeCache(context)
+            } else if (isComplete) {
+                // Only wipe temp file when all bytes arrived yet SHA-256 genuinely failed (corrupt payload)
+                tempFile.delete()
+                metaFile.delete()
             } else {
-                tempFile.delete() // Clean up truncated or corrupt download
+                // Interrupted mid-flight: KEEP .airchat.part + .airchat.meta for seamless resume!
+                Log.i(TAG, "Saved partial transfer ${totalReceived}/${fileSize}B for resume: ${tempFile.name}")
             }
 
             _transferState.update {
