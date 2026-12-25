@@ -323,10 +323,10 @@ fun HybridSwarmSheet(
                                     }
                                 },
                                 onConnectRelay = { url, room, pass ->
-                                    SwarmTransferEngine.relayClient.connect(url, room, pass)
+                                    AppHybridRuntime.connectAndPersistRelay(context, url, room, pass)
                                 },
                                 onDisconnectRelay = {
-                                    SwarmTransferEngine.relayClient.disconnect()
+                                    AppHybridRuntime.disconnectAndDisableRelay(context)
                                 }
                             )
                         }

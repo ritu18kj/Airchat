@@ -144,10 +144,26 @@ class VoiceRoomClient(private val context: Context) {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.e(TAG, "Voice WS failure", t)
+                if (running) {
+                    running = false
+                    micOn = false
+                    ws = null
+                    stopCapture()
+                    stopPlayback()
+                    VoiceRoomManager.removeMember(selfId)
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.d(TAG, "Voice WS closed: $reason")
+                if (running) {
+                    running = false
+                    micOn = false
+                    ws = null
+                    stopCapture()
+                    stopPlayback()
+                    VoiceRoomManager.removeMember(selfId)
+                }
             }
         })
         // Register self locally so the dashboard shows us immediately.

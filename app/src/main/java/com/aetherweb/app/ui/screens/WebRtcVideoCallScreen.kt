@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aetherweb.app.*
 import com.aetherweb.app.ui.components.WhatsAppGreen
 import com.aetherweb.app.ui.components.WhatsAppSubtleText
+import kotlinx.coroutines.launch
 import java.net.URLEncoder
 
 /**
@@ -182,9 +183,46 @@ fun WebRtcVideoCallScreen(
 
             // Pure Local-First Wi-Fi P2P HD Video (zero cloud relay)
 
+            // Ensure local HTTPS :8443 + WSS server is running before opening the WebView
+            val webMgr = remember { MeshNetworkManager.webServerManager }
+            val httpsScope = rememberCoroutineScope()
+            val httpsReady by (webMgr?.httpsReady ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) }).collectAsStateWithLifecycle()
+            val httpsError by (webMgr?.httpsError ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }).collectAsStateWithLifecycle()
+            val isLocalHostTarget = signalingHost == "127.0.0.1" || signalingHost == "localhost"
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    webMgr?.startServer(8080)
+                }
+            }
+
             // Embedded Hardware-Accelerated WebRTC Surface
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (hasPermissions) {
+                if (isLocalHostTarget && !httpsReady) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        if (httpsError == null) {
+                            CircularProgressIndicator(color = WhatsAppGreen)
+                            Spacer(Modifier.height(12.dp))
+                            Text("Starting secure local audio/video (:8443)…", color = Color.White, fontSize = 14.sp)
+                        } else {
+                            Text("Secure local call server failed to start", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Text(httpsError ?: "TLS error", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                            Spacer(Modifier.height(14.dp))
+                            Button(
+                                onClick = {
+                                    httpsScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        webMgr?.startServer(8080)
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Retry HTTPS :8443") }
+                        }
+                    }
+                } else if (hasPermissions) {
                     var webViewRef by remember { mutableStateOf<WebView?>(null) }
                     DisposableEffect(Unit) {
                         onDispose {

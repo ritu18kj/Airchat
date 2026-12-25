@@ -406,6 +406,7 @@ class HotspotManager(private val context: Context) {
             val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
                     super.onAvailable(network)
+                    com.aetherweb.app.hybrid.AutoConnectGuard.recordHotspotSuccess(cleanSsid)
                     Log.i("HotspotManager", "Connected to hotspot network $cleanSsid (per-socket bound).")
                     DiagnosticLogger.log("Hotspot", "Connected", "Joined mesh Wi-Fi $cleanSsid", EventStatus.SUCCESS)
                     val lp = try { connectivityManager.getLinkProperties(network) } catch (_: Exception) { null }
@@ -423,6 +424,7 @@ class HotspotManager(private val context: Context) {
 
                 override fun onUnavailable() {
                     super.onUnavailable()
+                    com.aetherweb.app.hybrid.AutoConnectGuard.recordHotspotFailure(cleanSsid)
                     Handler(Looper.getMainLooper()).post {
                         android.widget.Toast.makeText(
                             context,

@@ -75,7 +75,14 @@ class WifiAwareNanManager(private val context: Context) {
     private var subscribeSession: SubscribeDiscoverySession? = null
     private var ndpCallback: ConnectivityManager.NetworkCallback? = null
     private val peerHandles = ConcurrentHashMap<String, PeerHandle>()
+    private val lastNdpAttemptMs = ConcurrentHashMap<String, Long>()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    var onDataPathReady: ((network: Network, peerIpv6: String, port: Int) -> Unit)? = null
+
+    @Volatile
+    var autoOpenDataPath: Boolean = true
 
     val isSupported: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -249,6 +256,18 @@ class WifiAwareNanManager(private val context: Context) {
                 WifiAwarePeer(id = peerId, label = label, distanceMm = distanceMm)
             cur.copy(discoveredPeers = updated.takeLast(24))
         }
+        // Automatically bind a high-speed NDP data path when supported and idle (throttled per peer)
+        if (autoOpenDataPath &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            _state.value.activeDataPathIpv6 == null
+        ) {
+            val now = System.currentTimeMillis()
+            val prev = lastNdpAttemptMs[peerId] ?: 0L
+            if (now - prev >= 25_000L) {
+                lastNdpAttemptMs[peerId] = now
+                openDataPath(peerId = peerId, port = 8888)
+            }
+        }
     }
 
     /**
@@ -280,6 +299,7 @@ class WifiAwareNanManager(private val context: Context) {
                         _state.update {
                             it.copy(activeDataPathIpv6 = ipv6, status = "NDP connected ($ipv6)")
                         }
+                        onDataPathReady?.invoke(network, ipv6, port)
                         Log.i(TAG, "Wi-Fi Aware NDP ready at [$ipv6]:$port")
                     }
                 }
@@ -315,6 +335,8 @@ class WifiAwareNanManager(private val context: Context) {
         subscribeSession = null
         awareSession = null
         peerHandles.clear()
+        lastNdpAttemptMs.clear()
+        lastNdpAttemptMs.clear()
         _state.update {
             it.copy(
                 isAttached = false,

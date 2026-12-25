@@ -643,13 +643,18 @@ fun ChatInput(
     onSendMessage: (String) -> Unit,
     onFilePick: () -> Unit,
     onCameraClick: () -> Unit = {},
+    onQrShareClick: (() -> Unit)? = null,
     onClipboardPushClick: (() -> Unit)? = null,
+    selectedSendMode: com.aetherweb.app.hybrid.SendMode = com.aetherweb.app.hybrid.SendMode.AUTO,
+    onSelectSendMode: (com.aetherweb.app.hybrid.SendMode) -> Unit = {},
     onMicClick: () -> Unit,
     onCancelRecording: () -> Unit = onMicClick,
     isRecording: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var recordTimerSeconds by remember { mutableIntStateOf(0) }
+    var showAttachMenu by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(isRecording) {
         if (isRecording) {
@@ -663,193 +668,280 @@ fun ChatInput(
         }
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = Color(0xFF1E293B),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155)),
+            shadowElevation = 2.dp
         ) {
             if (isRecording) {
-                // WhatsApp Recording Bar
-                Surface(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color(0xFF1F2C34),
-                    shadowElevation = 1.dp
+                        .fillMaxWidth()
+                        .heightIn(min = 58.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
+                    val infiniteTransition = rememberInfiniteTransition(label = "RecBlink")
+                    val alpha by infiniteTransition.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0.2f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(600, easing = LinearEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "RecDot"
+                    )
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444).copy(alpha = alpha))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = String.format("%02d:%02d", recordTimerSeconds / 60, recordTimerSeconds % 60),
+                        color = Color(0xFFF8FAFC),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = onCancelRecording,
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        val infiniteTransition = rememberInfiniteTransition(label = "RecBlink")
-                        val alpha by infiniteTransition.animateFloat(
-                            initialValue = 1f,
-                            targetValue = 0.2f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(600, easing = LinearEasing),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "RecDot"
+                        Text("Cancel", color = Color(0xFFEF4444), fontSize = 13.5.sp)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF10B981))
+                            .clickable(onClick = onMicClick)
+                            .testTag("send_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.ArrowUpward,
+                            contentDescription = "Send Voice Note",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
-
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(Color.Red.copy(alpha = alpha))
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = String.format("%02d:%02d", recordTimerSeconds / 60, recordTimerSeconds % 60),
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp
-                        )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        TextButton(onClick = onCancelRecording) {
-                            Text("Cancel", color = Color(0xFFEF5350), fontSize = 13.sp)
-                        }
                     }
                 }
             } else {
-                // Pure Local Bordered Edge-to-Edge Pill Composer
-                Surface(
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color(0xFF131C21),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2B3B45)),
-                    shadowElevation = 1.dp
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp)
                 ) {
+                    // Upper tier: clean multi-line message input (AI Studio / WhatsApp unified style)
+                    TextField(
+                        value = text,
+                        onValueChange = onTextChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("message_input"),
+                        placeholder = {
+                            Text(
+                                text = "Message, drop file, or tap mic…",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 15.sp,
+                                maxLines = 1
+                            )
+                        },
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            focusedTextColor = Color(0xFFF8FAFC),
+                            unfocusedTextColor = Color(0xFFF8FAFC),
+                            cursorColor = Color(0xFF10B981)
+                        ),
+                        maxLines = 5
+                    )
+
+                    // Lower tier inside the exact same card: [+]  ...  [Auto ▾]  [Mic]  [↑]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Focused [+] Action Menu (File & Clipboard)
-                        var showAttachMenu by remember { mutableStateOf(false) }
+                        // Left: Unified [+] attach circle
                         Box {
-                            IconButton(
+                            Surface(
                                 onClick = { showAttachMenu = true },
-                                modifier = Modifier.testTag("composer_plus_button")
+                                shape = CircleShape,
+                                color = Color(0xFF0F172A),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .testTag("composer_plus_button")
                             ) {
-                                Icon(
-                                    Icons.Default.AddCircleOutline,
-                                    contentDescription = "Attach File or Clipboard",
-                                    tint = WhatsAppGreen
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = "Attach photo, file, or share link",
+                                        tint = Color(0xFFF8FAFC),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                             DropdownMenu(
                                 expanded = showAttachMenu,
                                 onDismissRequest = { showAttachMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(18.dp)) },
-                                    text = { Text("Send File (Uncompressed)") },
+                                    leadingIcon = { Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(19.dp)) },
+                                    text = { Text("Photo / Video") },
+                                    onClick = { showAttachMenu = false; onCameraClick() }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, tint = Color(0xFF3B82F6), modifier = Modifier.size(19.dp)) },
+                                    text = { Text("Any File (Full Quality)") },
                                     onClick = { showAttachMenu = false; onFilePick() }
                                 )
+                                if (onQrShareClick != null) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Default.QrCode2, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(19.dp)) },
+                                        text = { Text("Share My QR / Link") },
+                                        onClick = { showAttachMenu = false; onQrShareClick() }
+                                    )
+                                }
                                 if (onClipboardPushClick != null) {
                                     DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.ContentPaste, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp)) },
-                                        text = { Text("Sync Clipboard to Browser") },
+                                        leadingIcon = { Icon(Icons.Default.ContentPaste, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(19.dp)) },
+                                        text = { Text("Paste Clipboard to Chat") },
                                         onClick = { showAttachMenu = false; onClipboardPushClick() }
                                     )
                                 }
                             }
                         }
 
-                        // Text field
-                        TextField(
-                            value = text,
-                            onValueChange = onTextChange,
+                        Spacer(Modifier.weight(1f))
+
+                        // Subtle Auto ▾ chip (matches AI Studio's "Default ▾" pill)
+                        Box {
+                            Surface(
+                                onClick = { showModeMenu = true },
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("composer_mode_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = selectedSendMode.label,
+                                        color = if (selectedSendMode == com.aetherweb.app.hybrid.SendMode.LONG_RANGE) Color(0xFF10B981) else Color(0xFFCBD5E1),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Icon(
+                                        Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Delivery mode",
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showModeMenu,
+                                onDismissRequest = { showModeMenu = false }
+                            ) {
+                                com.aetherweb.app.hybrid.SendMode.entries.forEach { mode ->
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = when (mode) {
+                                                    com.aetherweb.app.hybrid.SendMode.AUTO -> Icons.Default.AutoAwesome
+                                                    com.aetherweb.app.hybrid.SendMode.LONG_RANGE -> Icons.Default.CellTower
+                                                    com.aetherweb.app.hybrid.SendMode.NEARBY_ONLY -> Icons.Default.WifiTethering
+                                                },
+                                                contentDescription = null,
+                                                tint = if (mode == selectedSendMode) Color(0xFF10B981) else Color(0xFF94A3B8),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        text = {
+                                            Column {
+                                                Text(mode.label, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                                Text(mode.subtitle, color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                            }
+                                        },
+                                        onClick = {
+                                            showModeMenu = false
+                                            onSelectSendMode(mode)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.width(4.dp))
+
+                        // Mic circle button
+                        Surface(
+                            onClick = onMicClick,
+                            shape = CircleShape,
+                            color = Color(0xFF0F172A),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155)),
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("message_input"),
-                            placeholder = {
-                                Text(
-                                    "Message nearby Wi-Fi & BLE...",
-                                    color = WhatsAppSubtleText,
-                                    fontSize = 14.sp,
-                                    maxLines = 1
-                                )
-                            },
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                disabledContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                focusedTextColor = Color(0xFFE9EDEF),
-                                unfocusedTextColor = Color(0xFFE9EDEF),
-                                cursorColor = WhatsAppGreen
-                            ),
-                            maxLines = 5
-                        )
-
-                        // Photo picker icon
-                        IconButton(
-                            onClick = onCameraClick
+                                .minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .testTag("composer_mic_button")
                         ) {
-                            Icon(
-                                Icons.Default.PhotoCamera,
-                                contentDescription = "Send Photo",
-                                tint = WhatsAppSubtleText,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.Mic,
+                                    contentDescription = "Record Voice Note",
+                                    tint = Color(0xFFF8FAFC),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.width(6.dp))
+
+                        // Bright crisp Send [↑] circle button
+                        val isTyping = text.isNotBlank()
+                        Surface(
+                            onClick = {
+                                if (isTyping) onSendMessage(text)
+                            },
+                            enabled = isTyping,
+                            shape = CircleShape,
+                            color = if (isTyping) Color(0xFFF8FAFC) else Color(0xFF334155),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .testTag("send_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.ArrowUpward,
+                                    contentDescription = "Send Message",
+                                    tint = if (isTyping) Color(0xFF0F172A) else Color(0xFF64748B),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            // Circular Action Button (Send / Mic)
-            val isTyping = text.isNotBlank()
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(WhatsAppGreen)
-                    .clickable {
-                        if (isTyping) {
-                            onSendMessage(text)
-                        } else {
-                            onMicClick()
-                        }
-                    }
-                    .testTag("send_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isTyping) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send Message",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                } else if (isRecording) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send Voice Note",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                } else {
-                    Icon(
-                        Icons.Default.Mic,
-                        contentDescription = "Record Voice Note",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
                 }
             }
         }

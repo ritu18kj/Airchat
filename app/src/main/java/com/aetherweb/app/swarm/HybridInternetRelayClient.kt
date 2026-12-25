@@ -116,6 +116,7 @@ class HybridInternetRelayClient {
     val status: StateFlow<RelayStatus> = _status.asStateFlow()
 
     var onDecryptedPayload: ((roomId: String, payload: ByteArray) -> Unit)? = null
+    var onConnected: (() -> Unit)? = null
 
     fun connect(rawRelayUrl: String, roomId: String, roomPassphrase: String) {
         userDisconnected = false
@@ -174,6 +175,7 @@ class HybridInternetRelayClient {
                     val queued = pendingOutbound.poll() ?: break
                     sendEncrypted(queued)
                 }
+                onConnected?.invoke()
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -203,7 +205,9 @@ class HybridInternetRelayClient {
         val key = activeKey
         val cur = _status.value
         if (ws == null || key == null || !cur.connected) {
-            if (lastConfig != null && pendingOutbound.size < 64) pendingOutbound.offer(payload)
+            if (!userDisconnected && lastConfig != null && pendingOutbound.size < 64) {
+                pendingOutbound.offer(payload)
+            }
             return false
         }
         val envelope = HybridRelayCrypto.sealJsonEnvelope(cur.roomId, key, payload)

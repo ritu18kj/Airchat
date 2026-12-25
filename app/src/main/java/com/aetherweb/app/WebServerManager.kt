@@ -77,6 +77,12 @@ class WebServerManager(
     private var messageCounter = 0
     private val newMessagesFlow = MutableSharedFlow<WebMessage>(extraBufferCapacity = 100)
 
+    private val _httpsReady = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val httpsReady: kotlinx.coroutines.flow.StateFlow<Boolean> = _httpsReady
+
+    private val _httpsError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val httpsError: kotlinx.coroutines.flow.StateFlow<String?> = _httpsError
+
     private var activeCertIp: String = ""
     private val activeWebSockets = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArraySet<io.ktor.server.websocket.WebSocketServerSession>>()
 
@@ -314,6 +320,7 @@ document.getElementById('f').onsubmit = async (e) => {
         broadcastMessage(clipPacket.toJsonString(), sender)
     }
 
+    @Synchronized
     fun startServer(port: Int = 8080) {
         val currentCertIp = try {
             NetworkUtils.getHotspotIp()?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
@@ -324,25 +331,27 @@ document.getElementById('f').onsubmit = async (e) => {
 
         if (server != null) {
             val certIpChanged = currentCertIp.isNotEmpty() && activeCertIp.isNotEmpty() && currentCertIp != activeCertIp
-            if (!certIpChanged) return
-            Log.i("WebServer", "LAN IP changed ($activeCertIp -> $currentCertIp); refreshing :${PortalCertManager.HTTPS_PORT} TLS cert")
+            val retryBrokenHttps = !_httpsReady.value
+            if (!certIpChanged && !retryBrokenHttps) return
+            Log.i("WebServer", "Restarting server (ipChanged=$certIpChanged, retryHttps=$retryBrokenHttps, $activeCertIp -> $currentCertIp)")
             stopServer()
         }
-        DiagnosticLogger.log("WebServer", "Starting", "Starting web server on port $port", EventStatus.PENDING)
+        DiagnosticLogger.log("WebServer", "Starting", "Starting web server on port $port & HTTPS :${PortalCertManager.HTTPS_PORT}", EventStatus.PENDING)
         
         try {
             System.setProperty("io.netty.noUnsafe", "true")
             System.setProperty("io.netty.transport.noNative", "true")
             // Plain HTTP on :8080 stays warning-free for Side-Rail chat, files, clipboard & APK seeding.
-            // Self-signed HTTPS on :8443 unlocks browser camera/mic for local WebRTC video calls only.
+            // Self-signed HTTPS on :8443 unlocks browser camera/mic & WSS for local WebRTC audio/video calls.
             val httpPort = port
             val engineConnectors = mutableListOf<io.ktor.server.engine.EngineConnectorConfig>()
             engineConnectors += io.ktor.server.engine.EngineConnectorBuilder().apply {
                 this.port = httpPort
                 this.host = "0.0.0.0"
             }
+            var httpsConnectorAdded = false
             try {
-                val certIp = currentCertIp.ifBlank { "192.168.49.1" }
+                val certIp = currentCertIp.ifBlank { "192.168.43.1" }
                 val ks = PortalCertManager.getOrCreateKeyStore(certIp)
                 activeCertIp = currentCertIp
                 engineConnectors += io.ktor.server.engine.EngineSSLConnectorBuilder(
@@ -354,9 +363,18 @@ document.getElementById('f').onsubmit = async (e) => {
                     this.port = PortalCertManager.HTTPS_PORT
                     this.host = "0.0.0.0"
                 }
-                android.util.Log.d("WebServer", "HTTPS video connector enabled on port ${PortalCertManager.HTTPS_PORT} (cert IP: $certIp)")
+                httpsConnectorAdded = true
+                _httpsReady.value = true
+                _httpsError.value = null
+                android.util.Log.d("WebServer", "HTTPS audio/video connector enabled on port ${PortalCertManager.HTTPS_PORT} (cert IP: $certIp)")
             } catch (e: Exception) {
-                android.util.Log.e("WebServer", "HTTPS connector unavailable (video over web disabled this session)", e)
+                _httpsReady.value = false
+                _httpsError.value = e.message ?: e.javaClass.simpleName
+                android.util.Log.e("WebServer", "HTTPS connector unavailable (video/audio over WSS disabled this session)", e)
+                DiagnosticLogger.log("WebServer", "HTTPS Failed", _httpsError.value ?: "Unknown TLS error", EventStatus.ERROR)
+            }
+            if (!httpsConnectorAdded) {
+                _httpsReady.value = false
             }
             server = serverScope.embeddedServer(Netty, *engineConnectors.toTypedArray()) {
                 install(io.ktor.server.plugins.cors.routing.CORS) {
@@ -579,7 +597,7 @@ document.getElementById('f').onsubmit = async (e) => {
                         }
                     }
                     webSocket("/ws") {
-                        val ip = call.request.local.remoteHost
+                        val ip = call.request.origin.remoteHost
                         if (isKicked(ip)) {
                             close(io.ktor.websocket.CloseReason(io.ktor.websocket.CloseReason.Codes.VIOLATED_POLICY, "Kicked from room"))
                             return@webSocket
@@ -829,7 +847,7 @@ document.getElementById('f').onsubmit = async (e) => {
                     // Captive Portal Auto-Popup Routes for iPhone (Apple CNA), Android, Windows & Chrome
                     val captiveHandler: suspend (io.ktor.server.application.ApplicationCall) -> Unit = { call ->
                         try {
-                            val ip = call.request.local.remoteHost
+                            val ip = call.request.origin.remoteHost
                             onClientConnected(ip)
                             DiagnosticLogger.log("CaptivePortal", "Detection", "Captive probe from $ip -> Auto-redirecting to /", EventStatus.SUCCESS)
                             call.respondRedirect("/", permanent = false)
@@ -848,7 +866,7 @@ document.getElementById('f').onsubmit = async (e) => {
 
                     get("/") {
                         try {
-                            val ip = call.request.local.remoteHost
+                            val ip = call.request.origin.remoteHost
                             if (isKicked(ip)) {
                                 call.respondText("""
                                     <!DOCTYPE html><html>
@@ -952,7 +970,7 @@ document.getElementById('f').onsubmit = async (e) => {
                     // Callable WITHOUT approval — this is how a guest identifies / asks.
                     post("/api/profile") {
                         try {
-                            val ip = call.request.local.remoteHost
+                            val ip = call.request.origin.remoteHost
                             val obj = org.json.JSONObject(call.receiveText())
                             val name = obj.optString("name", "Web guest").take(32).ifBlank { "Web guest" }
                             val emoji = obj.optString("emoji", "").take(8)
@@ -965,7 +983,7 @@ document.getElementById('f').onsubmit = async (e) => {
                     }
                     post("/api/voice/request") {
                         try {
-                            val ip = call.request.local.remoteHost
+                            val ip = call.request.origin.remoteHost
                             onClientConnected(ip)
                             val obj = org.json.JSONObject(call.receiveText())
                             val name = obj.optString("name", "Web guest").take(32).ifBlank { "Web guest" }
@@ -980,7 +998,7 @@ document.getElementById('f').onsubmit = async (e) => {
                     // Voice Room Phase 3: polled by web guests waiting for voice approval.
                     get("/api/voice/status") {
                         try {
-                            val ip = call.request.local.remoteHost
+                            val ip = call.request.origin.remoteHost
                             val obj = org.json.JSONObject().apply {
                                 put("approved", !isKicked(ip))
                                 put("inRoom", voiceSessions.values.any { it.ip == ip })
@@ -995,7 +1013,7 @@ document.getElementById('f').onsubmit = async (e) => {
                     // frames between voice-approved members. App peers and web guests use the
                     // same socket; the host phone itself connects as a client to 127.0.0.1.
                     webSocket("/ws-voice") {
-                        val ip = call.request.local.remoteHost
+                        val ip = call.request.origin.remoteHost
                         val isSelf = ip == "127.0.0.1" || ip == "::1"
                         if (isKicked(ip)) {
                             close(io.ktor.websocket.CloseReason(io.ktor.websocket.CloseReason.Codes.VIOLATED_POLICY, "Kicked from room"))
@@ -1510,10 +1528,12 @@ document.getElementById('f').onsubmit = async (e) => {
         }
     }
 
+    @Synchronized
     fun stopServer() {
         val s = server
         server = null
         activeCertIp = ""
+        _httpsReady.value = false
         try {
             s?.stop(500, 1000)
         } catch (_: Exception) {}

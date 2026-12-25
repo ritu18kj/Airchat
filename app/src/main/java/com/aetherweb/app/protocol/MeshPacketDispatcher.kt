@@ -324,13 +324,18 @@ object MeshPacketDispatcher {
                 }
 
                 val currentState = manager._uiState.value
-                if (currentState.autoJoinBeaconEnabled &&
-                    !currentState.isHotspotActive &&
-                    !currentState.isWifiConnected &&
-                    packet.pwd.isNotBlank() &&
-                    packet.pwd != "PRIVATE"
-                ) {
+                val shouldAutoJoin = com.aetherweb.app.hybrid.AutoConnectGuard.shouldAutoJoinHotspot(
+                    ssid = packet.ssid,
+                    pwd = packet.pwd,
+                    autoJoinEnabled = currentState.autoJoinBeaconEnabled,
+                    isHotspotActive = currentState.isHotspotActive,
+                    isWifiConnected = currentState.isWifiConnected,
+                    hasLanPeers = com.aetherweb.app.hybrid.AppHybridRuntime.lanPeerCount() > 0,
+                    hasWifiAwarePeers = com.aetherweb.app.hybrid.AppHybridRuntime.nanPeerCount() > 0
+                )
+                if (shouldAutoJoin) {
                     DiagnosticLogger.log("BLE Pulse Beacon", "Auto-Join", "Auto-joining mesh room ${packet.ssid} without QR scan", EventStatus.SUCCESS)
+                    com.aetherweb.app.hybrid.AutoConnectGuard.recordHotspotAttempt(packet.ssid)
                     manager.hotspotManager?.connectToHotspot(packet.ssid, packet.pwd, packet.ip)
                 }
                 return true

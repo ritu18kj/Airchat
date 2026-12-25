@@ -125,15 +125,20 @@ object NetworkFabricManager {
     private val _state = MutableStateFlow(NetworkFabricState())
     val state: StateFlow<NetworkFabricState> = _state.asStateFlow()
 
+    @Volatile private var lastWifiAwarePeerPresent: Boolean = false
+    @Volatile private var lastBlePeerPresent: Boolean = false
+
     fun refresh(
         context: Context,
         lanPeerCount: Int = _state.value.activeLanPeerCount,
-        wifiAwarePeerPresent: Boolean = false,
-        blePeerPresent: Boolean = false,
+        wifiAwarePeerPresent: Boolean = lastWifiAwarePeerPresent,
+        blePeerPresent: Boolean = lastBlePeerPresent,
         relayConfigured: Boolean = _state.value.relayConfigured,
         relayConnected: Boolean = _state.value.relayConnected,
         needsOfflineGuestPortal: Boolean = false
     ): NetworkFabricState {
+        lastWifiAwarePeerPresent = wifiAwarePeerPresent
+        lastBlePeerPresent = blePeerPresent
         val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val pm = context.applicationContext.packageManager
@@ -223,11 +228,11 @@ object NetworkFabricManager {
         val (preferred, reason) = NetworkFabricPolicy.choosePreferredTransport(
             wifiConnected = cur.wifiConnected,
             hasLanPeer = cur.activeLanPeerCount > 0,
-            hasWifiAwarePeer = false,
+            hasWifiAwarePeer = lastWifiAwarePeerPresent,
             staLocalOnlyConcurrency = cur.staLocalOnlyConcurrencySupported,
             internetAvailable = cur.internetValidated,
             relayReady = configured && connected,
-            hasBlePeer = false,
+            hasBlePeer = lastBlePeerPresent,
             needsOfflineGuestPortal = false
         )
         _state.value = cur.copy(

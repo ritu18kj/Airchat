@@ -445,6 +445,20 @@ class MeshForegroundService : Service() {
                 )
                 // Phase H: Start persistent Hybrid LAN discovery, Fountain RX, Data-Mule store & live NetworkCallback
                 com.aetherweb.app.hybrid.AppHybridRuntime.start(applicationContext)
+                // Auto-start Wi-Fi Aware (NAN) on supported devices for zero-popup direct discovery & NDP sockets
+                com.aetherweb.app.acap.AcapEngine.wifiAwareNanManager?.let { nan ->
+                    nan.onDataPathReady = { network, peerIpv6, port ->
+                        MeshNetworkManager.wifiSocketManager?.connectToPeer(peerIpv6, port, network)
+                    }
+                    if (nan.isSupported) {
+                        nan.start(MeshNetworkManager._uiState.value.localUserName.ifBlank { Build.MODEL })
+                    }
+                    scope.launch {
+                        nan.state.collect {
+                            com.aetherweb.app.hybrid.AppHybridRuntime.refreshFabric(applicationContext)
+                        }
+                    }
+                }
                 IntercomEngine.start(applicationContext)
 
                 scope.launch {
@@ -1134,13 +1148,21 @@ class MeshForegroundService : Service() {
                     discoveredRoomPin = validPin ?: currentState.discoveredRoomPin
                 )
                 
-                // BitChat-style BLE pulse beacon: Auto-join rooms without scanning QR if auto-join is enabled & room is public
-                if (currentState.autoJoinBeaconEnabled && 
-                    !currentState.isHotspotActive && 
-                    !currentState.isWifiConnected && 
-                    pwd != "PRIVATE") {
+                // BitChat-style BLE pulse beacon: Auto-join only when NO zero-popup path (LAN/Wi-Fi/NAN)
+                // is active and the per-SSID exponential cooldown has elapsed.
+                val shouldAutoJoin = com.aetherweb.app.hybrid.AutoConnectGuard.shouldAutoJoinHotspot(
+                    ssid = ssid,
+                    pwd = pwd,
+                    autoJoinEnabled = currentState.autoJoinBeaconEnabled,
+                    isHotspotActive = currentState.isHotspotActive,
+                    isWifiConnected = currentState.isWifiConnected,
+                    hasLanPeers = com.aetherweb.app.hybrid.AppHybridRuntime.lanPeerCount() > 0,
+                    hasWifiAwarePeers = com.aetherweb.app.hybrid.AppHybridRuntime.nanPeerCount() > 0
+                )
+                if (shouldAutoJoin) {
                     Log.i("MeshService", "BitChat pulse beacon received for $ssid - auto-joining...")
                     DiagnosticLogger.log("BLE Pulse Beacon", "Auto-Join", "Auto-joining mesh room $ssid without QR scan", EventStatus.SUCCESS)
+                    com.aetherweb.app.hybrid.AutoConnectGuard.recordHotspotAttempt(ssid)
                     MeshNetworkManager.hotspotManager?.connectToHotspot(ssid, pwd, ip)
                 }
                 return
@@ -1192,6 +1214,12 @@ class MeshForegroundService : Service() {
                         MeshNetworkManager.initialize(applicationContext)
                         MeshNetworkManager.bleMeshManager?.startScanning()
                         MeshNetworkManager.wifiSocketManager?.triggerImmediateDiscovery()
+                        com.aetherweb.app.hybrid.AppHybridRuntime.getLanDiscovery(applicationContext).sendImmediateBeacon()
+                        com.aetherweb.app.acap.AcapEngine.wifiAwareNanManager?.let { nan ->
+                            if (nan.isSupported) {
+                                nan.start(MeshNetworkManager._uiState.value.localUserName.ifBlank { Build.MODEL })
+                            }
+                        }
                         refreshLocalIpImmediately()
                         MeshNetworkManager._uiState.update { it.copy(isScanning = true, isConnected = true) }
                         Log.i("MeshForegroundService", "Transports refreshed immediately after permission grant")

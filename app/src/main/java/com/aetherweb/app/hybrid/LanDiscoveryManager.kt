@@ -69,6 +69,9 @@ class LanDiscoveryManager(
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
+    @Volatile
+    var onPeerDiscovered: ((LanPeer) -> Unit)? = null
+
     fun start() {
         if (_isRunning.value) return
         _isRunning.value = true
@@ -288,6 +291,7 @@ class LanDiscoveryManager(
 
     private fun recordPeer(peer: LanPeer) {
         peerMap[peer.peerId] = peer
+        onPeerDiscovered?.invoke(peer)
         publishPeers()
     }
 
@@ -308,6 +312,6 @@ class LanDiscoveryManager(
     private fun publishPeers() {
         val list = peerMap.values.sortedByDescending { it.lastSeenMs }
         _peers.value = list
-        NetworkFabricManager.refresh(context, lanPeerCount = list.size)
+        AppHybridRuntime.refreshFabric(context)
     }
 }

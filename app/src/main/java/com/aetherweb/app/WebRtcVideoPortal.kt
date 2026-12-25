@@ -106,6 +106,9 @@ object WebRtcVideoPortal {
   <button id="micBtn" class="cbtn" title="Mute / Unmute">🎙</button>
   <button id="camBtn" class="cbtn" title="Camera On / Off">📹</button>
   <button id="flipBtn" class="cbtn" title="Switch Camera">🔄</button>
+  <button id="screenBtn" class="cbtn" title="Share Screen" style="display:none">🖥</button>
+  <button id="relayBtn" class="cbtn" title="Help Relay Video to Others" style="font-size:12px">⇄ Relay</button>
+  <button id="clipBtn" class="cbtn" title="Record &amp; Save Low-Data Clip">⏺</button>
   <button id="chatBtn" class="cbtn" title="In-Call P2P Chat">💬</button>
   <button id="pttBtn" class="cbtn ptt" title="Hold to Talk to Floor Intercoms">📻 Floor PTT</button>
 </div>
@@ -133,6 +136,9 @@ object WebRtcVideoPortal {
   const micBtn = document.getElementById('micBtn');
   const camBtn = document.getElementById('camBtn');
   const flipBtn = document.getElementById('flipBtn');
+  const screenBtn = document.getElementById('screenBtn');
+  const relayBtn = document.getElementById('relayBtn');
+  const clipBtn = document.getElementById('clipBtn');
   const chatBtn = document.getElementById('chatBtn');
   const chatDrawer = document.getElementById('chatDrawer');
   const chatLog = document.getElementById('chatLog');
@@ -140,10 +146,11 @@ object WebRtcVideoPortal {
   const chatInput = document.getElementById('chatInput');
   const pttBtn = document.getElementById('pttBtn');
 
+  const isRemoteMode = ${if (standaloneRemoteOnly) "true" else "false"} || qs.get('mode') === 'remote' || qs.get('stun') === '1';
   localLabel.textContent = myName + ' (You)';
   localInitial.textContent = (myName || 'Y').slice(0, 1).toUpperCase();
   if (startAudioOnly) qualSel.value = 'audio';
-  modeBadge.textContent = 'Wi-Fi • ' + room;
+  modeBadge.textContent = (isRemoteMode ? 'Internet • ' : 'Wi-Fi • ') + room;
 
   // Detect insecure HTTP browser context (Chrome/Safari require HTTPS on non-localhost IPs for camera/mic)
   const isLocalhost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
@@ -155,6 +162,11 @@ object WebRtcVideoPortal {
   }
 
   let localStream = null;
+  let screenStream = null;
+  let primaryRemoteStream = null;
+  let isRelayHelper = qs.get('relay') === '1';
+  let clipRecorder = null;
+  let clipChunks = [];
   let facingMode = 'user';
   let micEnabled = true;
   let camEnabled = !startAudioOnly;
@@ -164,8 +176,26 @@ object WebRtcVideoPortal {
   let intercomWs = null;
   let audioCtx = null;
 
-  // 100% pure local Wi-Fi P2P — zero STUN/cloud servers
-  const rtcConfig = { iceServers: [] };
+  if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
+    screenBtn.style.display = 'flex';
+  }
+  function syncRelayBtn() {
+    relayBtn.style.borderColor = isRelayHelper ? '#25D366' : '#2A3942';
+    relayBtn.style.color = isRelayHelper ? '#25D366' : '#FFF';
+    relayBtn.textContent = isRelayHelper ? '⇄ Relay ON' : '⇄ Relay';
+  }
+  syncRelayBtn();
+
+  function activeOutgoingStream() {
+    if (localStream && localStream.getTracks().length > 0) return localStream;
+    if (isRelayHelper && primaryRemoteStream) return primaryRemoteStream;
+    return null;
+  }
+
+  // Local Wi-Fi/Hotspot uses zero STUN (0 MB internet); remote/cross-network mode enables STUN fallback
+  const rtcConfig = isRemoteMode
+    ? { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] }
+    : { iceServers: [] };
 
   function videoConstraintsForQuality(q) {
     if (q === 'audio') return false;
@@ -204,8 +234,20 @@ object WebRtcVideoPortal {
         refreshLocalVideoUi();
         statusText.textContent = 'Audio-only ready';
       } catch (e2) {
-        statusText.textContent = 'Allow Mic/Camera in browser';
+        camEnabled = false;
+        refreshLocalVideoUi();
+        statusText.textContent = 'Watching live — mic/cam off';
       }
+    }
+    if (localStream) {
+      pcs.forEach((pc) => {
+        const senders = pc.getSenders ? pc.getSenders() : [];
+        localStream.getTracks().forEach((track) => {
+          if (!senders.some((s) => s.track && s.track.id === track.id)) {
+            try { pc.addTrack(track, localStream); } catch (_) {}
+          }
+        });
+      });
     }
     connectLocalSignaling();
     connectIntercomBridge();
@@ -226,14 +268,28 @@ object WebRtcVideoPortal {
       return;
     }
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    ws = new WebSocket(proto + location.host + '/ws-rtc?room=' + encodeURIComponent(room) + '&id=' + encodeURIComponent(myId) + '&name=' + encodeURIComponent(myName));
+    const passParam = qs.get('passcode') || qs.get('pin') || '';
+    const extraAuth = passParam ? '&passcode=' + encodeURIComponent(passParam) : '';
+    ws = new WebSocket(proto + location.host + '/ws-rtc?room=' + encodeURIComponent(room) + '&id=' + encodeURIComponent(myId) + '&name=' + encodeURIComponent(myName) + extraAuth);
     ws.onopen = () => {
       dot.classList.add('ok');
-      statusText.textContent = 'Offline Room Ready';
+      statusText.textContent = 'Live Link Ready (' + (proto === 'wss://' ? 'WSS' : 'WS') + ')';
       sendSignal({ type: 'join' });
     };
-    ws.onclose = () => {
+    ws.onerror = () => {
       dot.classList.remove('ok');
+      if (location.protocol === 'https:') {
+        statusText.textContent = 'TLS/WSS error — trust :${PortalCertManager.HTTPS_PORT} cert & retry';
+      } else {
+        statusText.textContent = 'Call signaling unreachable — check Wi-Fi';
+      }
+    };
+    ws.onclose = (ev) => {
+      dot.classList.remove('ok');
+      if (ev && ev.code === 1008) {
+        statusText.textContent = 'Room locked — unlock passcode on :8080 first';
+        return;
+      }
       statusText.textContent = 'Reconnecting...';
       setTimeout(connectLocalSignaling, 2000);
     };
@@ -270,8 +326,9 @@ object WebRtcVideoPortal {
     const pc = new RTCPeerConnection(rtcConfig);
     pcs.set(peerId, pc);
 
-    if (localStream) {
-      localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+    const outStream = activeOutgoingStream();
+    if (outStream) {
+      outStream.getTracks().forEach(t => pc.addTrack(t, outStream));
     }
     if (createDc) {
       try { wireDataChannel(peerId, peerName, pc.createDataChannel('airchat')); } catch (_) {}
@@ -283,11 +340,14 @@ object WebRtcVideoPortal {
     };
     pc.ontrack = (e) => {
       const stream = e.streams[0];
-      if (stream) attachRemoteTile(peerId, peerName || 'Room Peer', stream);
+      if (stream) {
+        if (!primaryRemoteStream) primaryRemoteStream = stream;
+        attachRemoteTile(peerId, peerName || 'Room Peer', stream);
+      }
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
-        statusText.textContent = 'Connected Offline (0 MB Data)';
+        statusText.textContent = isRemoteMode ? 'Call Connected' : 'Connected Offline (0 MB Data)';
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected' || pc.connectionState === 'closed') {
         removePeer(peerId);
       }
@@ -300,23 +360,37 @@ object WebRtcVideoPortal {
     if (msg.to && msg.to !== myId) return;
 
     if (msg.type === 'peers' && Array.isArray(msg.peers)) {
+      // Deterministic tie-breaker: only the peer with the larger ID sends the initial offer
+      // so both sides never glare simultaneously.
       for (const p of msg.peers) {
-        if (p.id && p.id !== myId) await createOfferTo(p.id, p.name);
+        if (p.id && p.id !== myId) {
+          if (myId > p.id) await createOfferTo(p.id, p.name);
+          else sendSignal({ type: 'hello', to: p.id });
+        }
       }
     } else if (msg.type === 'join') {
       if (myId > msg.from) await createOfferTo(msg.from, msg.name);
       else sendSignal({ type: 'hello', to: msg.from });
     } else if (msg.type === 'hello') {
-      await createOfferTo(msg.from, msg.name);
+      if (myId > msg.from) await createOfferTo(msg.from, msg.name);
     } else if (msg.type === 'offer') {
       const pc = ensurePeerConnection(msg.from, msg.name, false);
-      await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      sendSignal({ type: 'answer', to: msg.from, sdp: answer });
+      try {
+        if (pc.signalingState !== 'stable') {
+          await pc.setLocalDescription({ type: 'rollback' });
+        }
+        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendSignal({ type: 'answer', to: msg.from, sdp: answer });
+      } catch (e) {
+        statusText.textContent = 'Negotiation retry...';
+      }
     } else if (msg.type === 'answer') {
       const pc = pcs.get(msg.from);
-      if (pc) await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+      if (pc && pc.signalingState === 'have-local-offer') {
+        try { await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp)); } catch (_) {}
+      }
     } else if (msg.type === 'ice' && msg.candidate) {
       const pc = pcs.get(msg.from);
       if (pc) { try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (_) {} }
@@ -351,7 +425,13 @@ object WebRtcVideoPortal {
       grid.appendChild(tile);
     }
     const vid = document.getElementById('vid_' + peerId);
-    if (vid && vid.srcObject !== stream) vid.srcObject = stream;
+    if (vid && vid.srcObject !== stream) {
+      vid.srcObject = stream;
+      vid.play().catch(() => {
+        statusText.textContent = 'Tap screen to start live audio';
+        document.body.addEventListener('click', () => { vid.play().catch(() => {}); }, { once: true });
+      });
+    }
   }
 
   function removePeer(peerId) {
@@ -483,6 +563,119 @@ object WebRtcVideoPortal {
         if (sender) sender.replaceTrack(newTrack);
       });
     } catch (_) {}
+  };
+  async function stopScreenShare() {
+    if (screenStream) {
+      screenStream.getTracks().forEach(t => t.stop());
+      screenStream = null;
+    }
+    screenBtn.classList.remove('off');
+    if (qualSel.value !== 'audio' && navigator.mediaDevices) {
+      try {
+        const cam = await navigator.mediaDevices.getUserMedia({ video: videoConstraintsForQuality(qualSel.value), audio: false });
+        const camTrack = cam.getVideoTracks()[0];
+        if (localStream) {
+          localStream.getVideoTracks().forEach(t => { t.stop(); localStream.removeTrack(t); });
+          localStream.addTrack(camTrack);
+          localVideo.srcObject = localStream;
+        }
+        pcs.forEach(pc => {
+          const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+          if (sender) sender.replaceTrack(camTrack);
+        });
+        camEnabled = true;
+        refreshLocalVideoUi();
+      } catch (_) {}
+    }
+  }
+  screenBtn.onclick = async () => {
+    if (screenStream) { await stopScreenShare(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return;
+    try {
+      screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const sTrack = screenStream.getVideoTracks()[0];
+      sTrack.onended = () => { stopScreenShare(); };
+      screenBtn.classList.add('off');
+      if (localStream) {
+        localStream.getVideoTracks().forEach(t => localStream.removeTrack(t));
+        localStream.addTrack(sTrack);
+        localVideo.srcObject = localStream;
+      } else {
+        localVideo.srcObject = screenStream;
+      }
+      camEnabled = true;
+      refreshLocalVideoUi();
+      pcs.forEach(pc => {
+        const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender) sender.replaceTrack(sTrack);
+        else try { pc.addTrack(sTrack, screenStream); } catch (_) {}
+      });
+      statusText.textContent = 'Sharing screen live';
+    } catch (_) {}
+  };
+  relayBtn.onclick = () => {
+    isRelayHelper = !isRelayHelper;
+    syncRelayBtn();
+    const outStream = activeOutgoingStream();
+    if (isRelayHelper && outStream) {
+      pcs.forEach(async (pc, peerId) => {
+        const senders = pc.getSenders ? pc.getSenders() : [];
+        let added = false;
+        outStream.getTracks().forEach(t => {
+          if (!senders.some(s => s.track && s.track.id === t.id)) {
+            try { pc.addTrack(t, outStream); added = true; } catch (_) {}
+          }
+        });
+        if (added && pc.signalingState === 'stable') {
+          try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            sendSignal({ type: 'offer', to: peerId, sdp: offer });
+          } catch (_) {}
+        }
+      });
+      statusText.textContent = 'Helping relay stream to others';
+    }
+  };
+  clipBtn.onclick = () => {
+    if (clipRecorder && clipRecorder.state === 'recording') {
+      clipRecorder.stop();
+      clipBtn.classList.remove('off');
+      clipBtn.textContent = '⏺';
+      return;
+    }
+    const target = localStream || primaryRemoteStream;
+    if (!target || typeof MediaRecorder === 'undefined') {
+      statusText.textContent = 'No stream to record yet';
+      return;
+    }
+    try {
+      clipChunks = [];
+      const opts = { videoBitsPerSecond: 350000, audioBitsPerSecond: 32000 };
+      try {
+        clipRecorder = new MediaRecorder(target, opts);
+      } catch (_) {
+        clipRecorder = new MediaRecorder(target);
+      }
+      clipRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) clipChunks.push(ev.data); };
+      clipRecorder.onstop = () => {
+        const blob = new Blob(clipChunks, { type: clipRecorder.mimeType || 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'airchat-clip-' + Date.now() + '.webm';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        const kb = Math.round(blob.size / 1024);
+        appendChat('Clip Saved', 'Low-data clip (' + kb + ' KB) ready to share offline or later.', true);
+      };
+      clipRecorder.start();
+      clipBtn.classList.add('off');
+      clipBtn.textContent = '⏹';
+      statusText.textContent = 'Recording low-data clip…';
+    } catch (_) {
+      statusText.textContent = 'Clip recording unsupported here';
+    }
   };
   chatBtn.onclick = () => {
     chatDrawer.classList.toggle('open');

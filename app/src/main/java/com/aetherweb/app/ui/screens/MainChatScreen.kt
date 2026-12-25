@@ -37,7 +37,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.aetherweb.app.*
+import com.aetherweb.app.beacon.MulePriority
+import com.aetherweb.app.hybrid.AppHybridRuntime
+import com.aetherweb.app.hybrid.AutoPilotRouter
+import com.aetherweb.app.hybrid.AutoRouteContext
+import com.aetherweb.app.hybrid.FallbackAction
+import com.aetherweb.app.hybrid.SavedContactsStore
+import com.aetherweb.app.hybrid.SendMode
 import com.aetherweb.app.hybrid.SharedDropIntake
+import com.aetherweb.app.swarm.SwarmTransferEngine
 import com.aetherweb.app.ui.components.*
 
 data class ActiveToolInfo(val toolId: String, val title: String, val code: String, val lang: String)
@@ -85,7 +93,12 @@ fun MainChatScreen(
     var showTransportsSheet by remember { mutableStateOf(false) }
     var showHybridSwarmSheet by remember { mutableStateOf(false) }
     var hybridSwarmInitialTab by remember { mutableIntStateOf(0) }
+    var showPeopleQrSheet by remember { mutableStateOf(false) }
+    var peopleQrInitialTab by remember { mutableIntStateOf(0) }
     val pendingSharedDrop by SharedDropIntake.pendingDrop.collectAsStateWithLifecycle()
+    val savedContacts by SavedContactsStore.contacts.collectAsStateWithLifecycle()
+    val relayStatus by SwarmTransferEngine.relayClient.status.collectAsStateWithLifecycle()
+    val selectedSendMode by AutoPilotRouter.selectedMode.collectAsStateWithLifecycle()
     LaunchedEffect(pendingSharedDrop) {
         if (pendingSharedDrop != null) {
             hybridSwarmInitialTab = 1
@@ -299,20 +312,33 @@ fun MainChatScreen(
                 val dmPeerName = if (dmPeerId != null) (uiState.knownUsers[dmPeerId] ?: "Peer_${dmPeerId.take(5)}") else ""
                 val dmPeerHandle = if (dmPeerId != null) (uiState.knownUserIds[dmPeerId] ?: "@${dmPeerName.lowercase().replace(" ", "")}") else ""
 
-                val connectedCount = uiState.connectedNodes.size + uiState.approvedSpectators.size
-                val statusLabel = when {
-                    uiState.isAppSleeping -> "💤 Sleeping • Radios OFF"
-                    isDmActive -> "$dmPeerHandle • Private 1:1"
-                    connectedCount > 0 -> "🟢 Connected • $connectedCount ${if (connectedCount == 1) "peer" else "peers"}"
-                    uiState.isHotspotActive -> "🟢 Hotspot Active • 0 peers"
-                    else -> "⚪ Standby • 0 peers"
+                val lanCount = AppHybridRuntime.lanPeerCount()
+                val nanCount = AppHybridRuntime.nanPeerCount()
+                val connectedCount = uiState.connectedNodes.size + uiState.approvedSpectators.size + nanCount
+                val routePlan = remember(connectedCount, lanCount, uiState.isHotspotActive, uiState.isWifiConnected, relayStatus.connected, selectedSendMode) {
+                    AutoPilotRouter.plan(
+                        AutoRouteContext(
+                            hasWifiLanPeers = (uiState.isWifiConnected && connectedCount > 0) || lanCount > 0,
+                            hasHotspotClients = uiState.isHotspotActive && connectedCount > 0,
+                            hasInternetRelay = relayStatus.connected,
+                            hasBlePeers = connectedCount > 0 || nanCount > 0,
+                            mode = selectedSendMode
+                        )
+                    )
                 }
-                val statusColor = when {
-                    uiState.isAppSleeping -> Color(0xFF9FA8DA)
-                    isDmActive -> WhatsAppCheckmarkBlue
-                    uiState.isGhostMode -> Color(0xFFB388FF)
-                    connectedCount > 0 || uiState.isHotspotActive -> WhatsAppGreen
-                    else -> WhatsAppSubtleText
+                val isFollowingDm = dmPeerId != null && savedContacts.any { it.peerId == dmPeerId }
+                val statusLabel = when {
+                    uiState.isAppSleeping -> "Paused"
+                    isDmActive -> "$dmPeerHandle • ${routePlan.statusWord}"
+                    connectedCount > 0 -> "${routePlan.statusWord} • $connectedCount"
+                    uiState.isHotspotActive -> "Hotspot Ready"
+                    else -> routePlan.statusWord
+                }
+                val statusDotColor = when {
+                    uiState.isAppSleeping -> Color(0xFF94A3B8)
+                    routePlan.isReachableNow || uiState.isHotspotActive -> Color(0xFF10B981)
+                    selectedSendMode == SendMode.LONG_RANGE -> Color(0xFF3B82F6)
+                    else -> Color(0xFFF59E0B)
                 }
 
                 TopAppBar(
@@ -322,204 +348,186 @@ fun MainChatScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (!isDmActive) {
-                                        showRosterDialog = true
-                                    }
+                                    peopleQrInitialTab = 0
+                                    showPeopleQrSheet = true
                                 }
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(if (isDmActive) Color(0xFF203540) else WhatsAppOutgoingDark)
-                                    .clickable {
-                                        if (!isDmActive) {
-                                            showProfileDialog = true
-                                        }
-                                    },
+                                    .background(Color(0xFF1E293B)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    if (isDmActive) Icons.Default.Person else Icons.Default.AccountCircle,
-                                    contentDescription = if (isDmActive) "DM Peer" else "Profile",
-                                    tint = if (isDmActive) WhatsAppGreen else Color.White,
-                                    modifier = Modifier.size(20.dp)
+                                Text(
+                                    text = if (isDmActive) dmPeerName.take(1).uppercase() else "#",
+                                    color = Color(0xFF10B981),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
                                 )
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = if (isDmActive) dmPeerName else uiState.localUsernameId.ifBlank { "@airchat" },
-                                        style = MaterialTheme.typography.titleSmall,
+                                        text = if (isDmActive) dmPeerName else "AirChat",
+                                        style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFE9EDEF),
+                                        color = Color(0xFFF8FAFC),
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
                                     if (isDmActive) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(
-                                            Icons.Default.Lock,
-                                            contentDescription = "Private DM",
-                                            tint = WhatsAppCheckmarkBlue,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    } else if (uiState.isRoomSealed || uiState.isPrivateRoom) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(
-                                            Icons.Default.Lock,
-                                            contentDescription = if (uiState.isRoomSealed) "Room Sealed" else "PIN Protected",
-                                            tint = if (uiState.isRoomSealed) Color(0xFFFF5252) else WhatsAppGreen,
-                                            modifier = Modifier.size(13.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(statusDotColor)
                                         )
                                     }
                                 }
-                                Text(
-                                    text = statusLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = statusColor,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (!isDmActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(statusDotColor)
+                                        )
+                                    }
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8),
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (isDmActive && dmPeerId != null) {
+                                TextButton(
+                                    onClick = {
+                                        if (isFollowingDm) SavedContactsStore.unfollow(dmPeerId)
+                                        else SavedContactsStore.followOrUpdate(dmPeerId, dmPeerName, dmPeerHandle)
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("header_follow_dm_button")
+                                ) {
+                                    Text(
+                                        text = if (isFollowingDm) "Saved" else "Follow",
+                                        color = if (isFollowingDm) Color(0xFF94A3B8) else Color(0xFF10B981),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     },
                     navigationIcon = {
-                        if (isDmActive) {
+                        if (isDmActive || currentTab != "Chat") {
                             IconButton(
-                                onClick = { viewModel.clearDmPeer() },
-                                modifier = Modifier.size(40.dp).testTag("dm_back_button")
+                                onClick = {
+                                    if (currentTab != "Chat") currentTab = "Chat"
+                                    else viewModel.clearDmPeer()
+                                },
+                                modifier = Modifier.testTag("dm_back_button")
                             ) {
-                                Icon(Icons.Default.ArrowBack, contentDescription = "Back to Public Room", tint = Color.White)
+                                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color(0xFFF8FAFC))
                             }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (uiState.isEmergencyMode) Color(0xFFB71C1C) else Color(0xFF1F2C34)
+                        containerColor = Color(0xFF0F172A)
                     ),
                     actions = {
-                        // Direct Pure-Offline Browser QR & Local Network Pill
-                        val isMeshActive = connectedCount > 0 || uiState.isHotspotActive
-                        val pillDotColor = when {
-                            uiState.isAppSleeping -> Color(0xFF9FA8DA)
-                            isMeshActive -> WhatsAppGreen
-                            else -> Color(0xFF38BDF8)
-                        }
-                        val pillText = when {
-                            uiState.isAppSleeping -> "Sleep"
-                            connectedCount > 0 -> "$connectedCount Nearby"
-                            uiState.isHotspotActive -> "Hotspot"
-                            else -> "Browser QR"
-                        }
-                        Surface(
-                            onClick = { currentTab = "Network" },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isMeshActive) Color(0xFF0F2E22) else Color(0xFF131C21),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isMeshActive) WhatsAppGreen.copy(alpha = 0.7f) else Color(0xFF38BDF8).copy(alpha = 0.55f)
-                            ),
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .testTag("header_connect_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(pillDotColor)
-                                )
-                                Text(
-                                    text = pillText,
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
                         IconButton(
                             onClick = {
-                                hybridSwarmInitialTab = 0
-                                showHybridSwarmSheet = true
+                                peopleQrInitialTab = 1
+                                showPeopleQrSheet = true
                             },
-                            modifier = Modifier.testTag("header_hybrid_swarm_button")
+                            modifier = Modifier.testTag("header_people_qr_button")
                         ) {
-                            Icon(
-                                Icons.Default.WifiTethering,
-                                contentDescription = "Drop & Swarm",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
-                        if (uiState.isEmergencyMode) {
-                            IconButton(
-                                onClick = { showSafetySosDialog = true },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Warning,
-                                    contentDescription = "Active Emergency SOS",
-                                    tint = Color.Yellow,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Icon(Icons.Default.QrCode2, contentDescription = "People & My QR", tint = Color(0xFFF8FAFC), modifier = Modifier.size(21.dp))
                         }
                         IconButton(
                             onClick = {
                                 if (uiState.connectedNodes.isEmpty()) {
                                     showNoPeersDialog = true
                                 } else {
-                                    showCallOptionDialog = true
+                                    val firstNode = uiState.connectedNodes.first()
+                                    val peerId = dmPeerId ?: firstNode.id
+                                    val peerName = uiState.knownUsers[peerId] ?: firstNode.name.ifBlank { "Friend" }
+                                    val activeIp = com.aetherweb.app.MeshNetworkManager.wifiSocketManager?.activeConnections?.keys?.firstOrNull()
+                                        ?: uiState.discoveredHostIp.orEmpty()
+                                    CallManager.initiateCall(peerId, peerName, activeIp, false) { payload ->
+                                        com.aetherweb.app.MeshNetworkManager.meshRouter.routeLocalMessage(payload)
+                                        com.aetherweb.app.MeshNetworkManager.webServerManager?.broadcastMessage(payload, com.aetherweb.app.MeshNetworkManager.localNodeId)
+                                    }
                                 }
                             },
-                            modifier = Modifier.size(40.dp).testTag("header_call_button")
+                            modifier = Modifier.testTag("header_call_button")
                         ) {
-                            Icon(Icons.Default.Call, contentDescription = "Start Call", tint = Color(0xFFE9EDEF), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.Call, contentDescription = "Audio Call", tint = Color(0xFFF8FAFC), modifier = Modifier.size(21.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                webRtcRemoteMode = false
+                                webRtcRoomSlug = "airchat"
+                                webRtcExplicitHostIp = null
+                                webRtcAudioOnly = false
+                                showWebRtcVideoScreen = true
+                            },
+                            modifier = Modifier.testTag("header_video_call_button")
+                        ) {
+                            Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = Color(0xFFF8FAFC), modifier = Modifier.size(22.dp))
                         }
                         IconButton(
                             onClick = { showTopMenu = true },
-                            modifier = Modifier.size(40.dp).testTag("header_more_button")
+                            modifier = Modifier.testTag("header_more_button")
                         ) {
-                            Icon(Icons.Default.MoreVert, "More Options", tint = Color(0xFFE9EDEF), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color(0xFFF8FAFC), modifier = Modifier.size(21.dp))
                         }
                         DropdownMenu(
                             expanded = showTopMenu,
                             onDismissRequest = { showTopMenu = false }
                         ) {
                             DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Default.Sensors, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(19.dp)) },
-                                text = { Text("Announce", fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.People, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(19.dp)) },
+                                text = { Text("People & Saved IDs") },
                                 onClick = {
                                     showTopMenu = false
-                                    viewModel.announceIdentityNow()
-                                    android.widget.Toast.makeText(context, "Announced ${uiState.localUsernameId}", android.widget.Toast.LENGTH_SHORT).show()
+                                    peopleQrInitialTab = 0
+                                    showPeopleQrSheet = true
                                 }
                             )
                             DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, tint = if (uiState.isAppSleeping) Color(0xFF9FA8DA) else Color(0xFFE9EDEF), modifier = Modifier.size(19.dp)) },
-                                text = { Text("Settings", fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.History, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(19.dp)) },
+                                text = { Text("Recent Calls") },
                                 onClick = {
                                     showTopMenu = false
-                                    showTransportsSheet = true
+                                    currentTab = "Calls"
                                 }
                             )
                             DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFFE9EDEF), modifier = Modifier.size(19.dp)) },
-                                text = { Text("Profile", fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(19.dp)) },
+                                text = { Text("Edit Profile & @Handle") },
                                 onClick = {
                                     showTopMenu = false
                                     showProfileDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(19.dp)) },
+                                text = { Text("Settings") },
+                                onClick = {
+                                    showTopMenu = false
+                                    showTransportsSheet = true
                                 }
                             )
                         }
@@ -527,47 +535,7 @@ fun MainChatScreen(
                 )
             }
         },
-        bottomBar = {
-            run {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    tonalElevation = 8.dp
-                ) {
-                    NavigationBarItem(
-                        selected = currentTab == "Chat",
-                        onClick = { currentTab = "Chat" },
-                        icon = { Icon(Icons.Default.Chat, contentDescription = "Nearby Chat & Files") },
-                        label = { Text("Nearby") },
-                        modifier = Modifier.testTag("nav_tab_chat")
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == "Calls",
-                        onClick = { currentTab = "Calls" },
-                        icon = {
-                            val missedCount = callLogs.count { it.callType == "MISSED" }
-                            if (missedCount > 0) {
-                                BadgedBox(
-                                    badge = { Badge { Text(missedCount.toString()) } }
-                                ) {
-                                    Icon(Icons.Default.RecordVoiceOver, contentDescription = "Voice & Video")
-                                }
-                            } else {
-                                Icon(Icons.Default.RecordVoiceOver, contentDescription = "Voice & Video")
-                            }
-                        },
-                        label = { Text("Voice & Video") },
-                        modifier = Modifier.testTag("nav_tab_calls")
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == "Network" || currentTab == "Vault",
-                        onClick = { currentTab = "Network" },
-                        icon = { Icon(Icons.Default.QrCode2, contentDescription = "Network & Browser Portal") },
-                        label = { Text("Network") },
-                        modifier = Modifier.testTag("nav_tab_network")
-                    )
-                }
-            }
-        },
+        bottomBar = { /* Unified single-screen workspace — no bottom tab clutter */ },
         containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->
         Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
@@ -679,8 +647,15 @@ fun MainChatScreen(
                             uiState = uiState,
                             viewModel = viewModel,
                             onUserClick = { selectedUser = it },
-                            onNavigateToNetwork = { currentTab = "Network" },
-                            onNavigateToCalls = { currentTab = "Calls" }
+                            onNavigateToNetwork = {
+                                peopleQrInitialTab = 1
+                                showPeopleQrSheet = true
+                            },
+                            onNavigateToCalls = { currentTab = "Calls" },
+                            onOpenPeopleQr = { tabIdx ->
+                                peopleQrInitialTab = tabIdx
+                                showPeopleQrSheet = true
+                            }
                         )
                     }
                     "Calls" -> {
@@ -2401,6 +2376,34 @@ fun MainChatScreen(
             )
         }
 
+        if (showPeopleQrSheet) {
+            PeopleAndQrSheet(
+                uiState = uiState,
+                initialTab = peopleQrInitialTab,
+                onDismiss = { showPeopleQrSheet = false },
+                onOpenDm = { peerId, peerName ->
+                    viewModel.startDmFromRadar(peerId, peerName)
+                    currentTab = "Chat"
+                },
+                onAudioCall = { peerId, peerName ->
+                    val activeIp = com.aetherweb.app.MeshNetworkManager.wifiSocketManager?.activeConnections?.keys?.firstOrNull()
+                        ?: uiState.discoveredHostIp.orEmpty()
+                    CallManager.initiateCall(peerId, peerName, activeIp, false) { payload ->
+                        com.aetherweb.app.MeshNetworkManager.meshRouter.routeLocalMessage(payload)
+                        com.aetherweb.app.MeshNetworkManager.webServerManager?.broadcastMessage(payload, com.aetherweb.app.MeshNetworkManager.localNodeId)
+                    }
+                },
+                onVideoCall = { _, _ ->
+                    webRtcRemoteMode = false
+                    webRtcRoomSlug = "airchat"
+                    webRtcExplicitHostIp = null
+                    webRtcAudioOnly = false
+                    showWebRtcVideoScreen = true
+                },
+                onToggleHotspotFallback = { viewModel.toggleHotspot() }
+            )
+        }
+
         // Cloud Internet Bridge dialog removed in pure local-first mode.
 
         // Full-Screen Local Wi-Fi WebRTC HD Video Room Overlay
@@ -2764,7 +2767,8 @@ fun ChatTab(
     viewModel: MeshViewModel,
     onUserClick: (ChatMessage) -> Unit,
     onNavigateToNetwork: () -> Unit = {},
-    onNavigateToCalls: () -> Unit = {}
+    onNavigateToCalls: () -> Unit = {},
+    onOpenPeopleQr: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -3510,77 +3514,35 @@ fun ChatTab(
                             }
                         }
                         Text(
-                            text = if (uiState.activeDmPeerId != null) "Private 1-on-1 Chat" else "Welcome to AirChat #mesh",
+                            text = if (uiState.activeDmPeerId != null) "Private Chat" else "AirChat",
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFE9EDEF),
-                            fontSize = 16.sp
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 18.sp
                         )
                         Text(
-                            text = if (uiState.activeDmPeerId != null) "End-to-end encrypted direct session" else "Pure Offline Wi-Fi LAN & BLE Mesh • Zero Wi-Fi Disruption",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = WhatsAppSubtleText
+                            text = if (uiState.activeDmPeerId != null) "End-to-end encrypted direct chat" else "Chat, call & send full-quality files — nearby or online.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8)
                         )
 
                         if (uiState.activeDmPeerId == null) {
                             Spacer(Modifier.height(4.dp))
-
-                            // Action Card 1: Open Side-Rail Browser Portal & Offline APK Seeder
-                            Surface(
-                                onClick = onNavigateToNetwork,
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color(0xFF131C21),
-                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth().testTag("quickstart_connect_laptop")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FilledTonalButton(
+                                    onClick = { onOpenPeopleQr(1) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("empty_share_qr_button")
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = Color(0xFF38BDF8).copy(alpha = 0.16f),
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.QrCode2, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("💻 Open Side-Rail Browser Portal & APK QR", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                                        Text("Chat & drop files from any laptop or iPhone on your Wi-Fi — zero install", color = WhatsAppSubtleText, fontSize = 11.5.sp)
-                                    }
-                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF38BDF8))
+                                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Share QR")
                                 }
-                            }
-
-                            // Action Card 2: Walkie-Talkie & Local HD Video
-                            Surface(
-                                onClick = onNavigateToCalls,
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color(0xFF131C21),
-                                border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth().testTag("quickstart_voice_video")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                OutlinedButton(
+                                    onClick = { onOpenPeopleQr(0) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("empty_people_button")
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = WhatsAppGreen.copy(alpha = 0.16f),
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(20.dp))
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("🎙️ Walkie-Talkie & Local HD Video", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                                        Text("Hold-to-talk intercom, group voice & 0 MB Wi-Fi video calls", color = WhatsAppSubtleText, fontSize = 11.5.sp)
-                                    }
-                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = WhatsAppGreen)
+                                    Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("People")
                                 }
                             }
                         }
@@ -3637,31 +3599,120 @@ fun ChatTab(
             }
         }
         var text by remember { mutableStateOf("") }
+        var hideFallbackBanner by remember { mutableStateOf(false) }
+        val sendMode by AutoPilotRouter.selectedMode.collectAsStateWithLifecycle()
+        val relayState by SwarmTransferEngine.relayClient.status.collectAsStateWithLifecycle()
+        val lanCount = AppHybridRuntime.lanPeerCount()
+        val nanCount = AppHybridRuntime.nanPeerCount()
+        val activeRoute = remember(uiState.connectedNodes.size, lanCount, nanCount, uiState.isHotspotActive, uiState.isWifiConnected, relayState.connected, sendMode) {
+            AutoPilotRouter.plan(
+                AutoRouteContext(
+                    hasWifiLanPeers = (uiState.isWifiConnected && uiState.connectedNodes.isNotEmpty()) || lanCount > 0,
+                    hasHotspotClients = uiState.isHotspotActive && uiState.connectedNodes.isNotEmpty(),
+                    hasInternetRelay = relayState.connected,
+                    hasBlePeers = uiState.connectedNodes.isNotEmpty() || nanCount > 0,
+                    mode = sendMode
+                )
+            )
+        }
         val fileLauncher = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
             uri?.let { viewModel.shareFile(it) }
+        }
+
+        // Silent Auto-Connect Fallback Strip (only when no reachable peer & user hasn't dismissed)
+        if (activeRoute.fallbackAction != FallbackAction.NONE && !hideFallbackBanner) {
+            Surface(
+                color = Color(0xFF1E293B),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Color(0xFF334155)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                    .testTag("auto_fallback_strip")
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "No one connected yet",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { onOpenPeopleQr(1) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Share QR", color = Color(0xFF10B981), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(
+                        onClick = { viewModel.toggleHotspot() },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(if (uiState.isHotspotActive) "Hotspot ON" else "Hotspot", color = Color(0xFF3B82F6), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = { hideFallbackBanner = true }) {
+                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
         }
 
         ChatInput(
             text = text,
             onTextChange = { text = it },
             onSendMessage = { msg ->
+                val wasLongRange = sendMode == SendMode.LONG_RANGE
                 viewModel.sendMessage(
                     text = msg,
-                    recipientId = uiState.activeDmPeerId
+                    recipientId = uiState.activeDmPeerId,
+                    isEmergency = wasLongRange
                 )
+                if (sendMode != SendMode.NEARBY_ONLY) {
+                    AppHybridRuntime.sendChatOverRelayIfReady(
+                        text = msg,
+                        recipientId = uiState.activeDmPeerId
+                    )
+                }
+                if (wasLongRange) {
+                    val bytes = msg.toByteArray(Charsets.UTF_8)
+                    AppHybridRuntime.muleManager.enqueue(
+                        destinationHint = uiState.activeDmPeerId ?: "public",
+                        payloadPreview = msg,
+                        encryptedBytes = bytes,
+                        priority = MulePriority.SOS
+                    )
+                    MeshNetworkManager.bleMeshManager?.broadcastCrowdBeaconSlices(
+                        bytes,
+                        "airchat-beacon-live".toByteArray(Charsets.UTF_8)
+                    )
+                    // Snap cleanly back to Auto so user never gets stuck in a mode
+                    AutoPilotRouter.setMode(SendMode.AUTO)
+                } else if (!activeRoute.isReachableNow) {
+                    AppHybridRuntime.muleManager.enqueue(
+                        destinationHint = uiState.activeDmPeerId ?: "public",
+                        payloadPreview = msg,
+                        encryptedBytes = msg.toByteArray(Charsets.UTF_8),
+                        priority = MulePriority.NORMAL
+                    )
+                }
                 text = ""
             },
             onFilePick = { fileLauncher.launch("*/*") },
+            onQrShareClick = { onOpenPeopleQr(1) },
             onClipboardPushClick = {
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                 val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
                 if (clipText.isNotEmpty()) {
                     viewModel.updateSharedClipboard(clipText)
-                    android.widget.Toast.makeText(context, "📋 Pushed clipboard to Laptop & Mesh!", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(context, "Clipboard sent", android.widget.Toast.LENGTH_SHORT).show()
                 } else {
-                    android.widget.Toast.makeText(context, "Phone clipboard is empty", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(context, "Clipboard is empty", android.widget.Toast.LENGTH_SHORT).show()
                 }
             },
+            selectedSendMode = sendMode,
+            onSelectSendMode = { AutoPilotRouter.setMode(it) },
             onCameraClick = {
                 photoPicker.launch(
                     androidx.activity.result.PickVisualMediaRequest(

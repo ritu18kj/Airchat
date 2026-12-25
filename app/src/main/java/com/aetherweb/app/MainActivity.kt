@@ -96,10 +96,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleAirChatIdDeepLink(intent: Intent?) {
+        val data = intent?.data?.toString() ?: return
+        val relayCfg = com.aetherweb.app.hybrid.RelayConfigStore.decodeRelayLink(data)
+        if (relayCfg != null) {
+            com.aetherweb.app.hybrid.AppHybridRuntime.connectAndPersistRelay(
+                this,
+                relayCfg.url,
+                relayCfg.roomId,
+                relayCfg.passphrase
+            )
+            android.widget.Toast.makeText(
+                this,
+                "Relay paired: ${relayCfg.roomId}",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val parsed = com.aetherweb.app.hybrid.SavedContactsStore.parseShareIdentity(data) ?: return
+        val saved = com.aetherweb.app.hybrid.SavedContactsStore.followOrUpdate(
+            peerId = parsed.peerId,
+            displayName = parsed.displayName,
+            handle = parsed.handle
+        )
+        android.widget.Toast.makeText(
+            this,
+            "Saved ${saved.displayName} (${saved.handle})",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         applyLockscreenCallFlagsIfNeeded(intent)
+        handleAirChatIdDeepLink(intent)
         com.aetherweb.app.hybrid.SharedDropIntake.handleIncomingIntent(this, intent)
     }
 
@@ -109,6 +140,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyLockscreenCallFlagsIfNeeded(intent)
+        handleAirChatIdDeepLink(intent)
         com.aetherweb.app.hybrid.SharedDropIntake.handleIncomingIntent(this, intent)
         // bitchat parity: stable mesh identity across restarts (idempotent)
         com.aetherweb.app.MeshNetworkManager.initPersistentIdentity(this)

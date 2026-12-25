@@ -113,30 +113,36 @@ object PortalCertManager {
                 ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth)
             )
 
+            val bcProvider = BouncyCastleProvider()
             val signer = try {
-                JcaContentSignerBuilder("SHA256withRSA").build(keyPair.private)
-            } catch (_: Exception) {
                 JcaContentSignerBuilder("SHA256withRSA")
-                    .setProvider(BouncyCastleProvider())
+                    .setProvider(bcProvider)
                     .build(keyPair.private)
+            } catch (_: Exception) {
+                JcaContentSignerBuilder("SHA256withRSA").build(keyPair.private)
             }
             val holder = builder.build(signer)
             val cert: X509Certificate = try {
-                JcaX509CertificateConverter().getCertificate(holder)
-            } catch (_: Exception) {
                 JcaX509CertificateConverter()
-                    .setProvider(BouncyCastleProvider())
+                    .setProvider(bcProvider)
                     .getCertificate(holder)
+            } catch (_: Exception) {
+                JcaX509CertificateConverter().getCertificate(holder)
             }
             cert.verify(keyPair.public) // self-check before serving
 
             val ks = KeyStore.getInstance("PKCS12")
             ks.load(null, null)
             ks.setKeyEntry(KEY_ALIAS, keyPair.private, KEYSTORE_PASSWORD, arrayOf(cert))
-            Log.d(TAG, "Generated self-signed portal cert for $hostIp (${ips.size} SAN IPs, valid 10y)")
+
+            // Verify JVM/Android KeyManagerFactory can actually serve this keystore over TLS
+            val kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm())
+            kmf.init(ks, KEYSTORE_PASSWORD)
+
+            runCatching { Log.d(TAG, "Generated & verified self-signed portal cert for $hostIp (${ips.size} SAN IPs, valid 10y)") }
             return Pair(ks, ips)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate portal cert", e)
+            runCatching { Log.e(TAG, "Failed to generate portal cert", e) }
             throw e
         }
     }
